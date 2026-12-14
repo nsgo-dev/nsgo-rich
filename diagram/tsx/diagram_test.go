@@ -89,7 +89,7 @@ func TestDiagramDeclarations(t *testing.T) {
 		t.Fatalf("Module = %q; want %q", diagramtsx.Module, "nsgo-rich")
 	}
 	d := tsx.Declarations()["types/"+diagramtsx.Module+".d.ts"]
-	for _, want := range []string{"export declare const Diagram:", "export interface DiagramTheme", "theme?: DiagramTheme", "radius?: number", "strokeWidth?: number"} {
+	for _, want := range []string{"export declare const Diagram:", "export interface DiagramTheme", "theme?: DiagramTheme", "radius?: number", "strokeWidth?: number", "links?: boolean", "images?: boolean"} {
 		if !strings.Contains(d, want) {
 			t.Errorf("diagram declarations lack %q", want)
 		}
@@ -106,5 +106,25 @@ mount(() => <Diagram testID="sandbox-diagram" source={"flowchart LR\n  A[Safe] -
 	app := nsgotest.Start(t, tsx.Sandboxed("diagram", code, tsx.Sandbox{Modules: []string{diagramtsx.Module}, WebUnisolated: true}))
 	if v := app.Find("id:sandbox-diagram"); v.Kind != nsgotest.KindCanvas || !slices.Contains(drawnText(v), "Safe") {
 		t.Fatalf("sandbox diagram shows %v with %q", v.Kind, drawnText(v))
+	}
+}
+
+func TestDiagramDisablesLinksAndImages(t *testing.T) {
+	app := start(t, `import { mount } from "nsgo";
+import { Diagram } from "nsgo-rich";
+const source = 'flowchart LR\n A[Guide] --> B@{ img: "asset:logo.png", w: 48, h: 48 }\n click A "https://example.org/help"';
+mount(() => <Diagram testID="guide" source={source} images={false} links={false} />);`)
+	v := app.Find("id:guide")
+	if !slices.Contains(drawnText(v), "Guide") {
+		t.Fatal("missing diagram label")
+	}
+	for _, op := range v.Ops {
+		if op.Kind == core.DrawImage {
+			t.Fatal("diagram still draws an image")
+		}
+	}
+	app.PressAt("id:guide", core.Point{X: 20, Y: core.Points(v.Frame.Size.Height / 2)})
+	if len(app.OpenedURLs) != 0 {
+		t.Fatalf("opened %v", app.OpenedURLs)
 	}
 }

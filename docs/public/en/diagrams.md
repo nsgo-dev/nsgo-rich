@@ -83,7 +83,13 @@ flowchart LR
 
 Pressing the node opens the address with the system. On desktops, the tooltip shows when the pointer rests on it.
 
-Check a diagram's links first when its source comes from someone you do not trust.
+For a read-only preview, set either or both options on the view, including one returned by a text view plugin.
+
+```go
+diagram.View{Source: source, NoLinks: true, NoImages: true}
+```
+
+`NoLinks` keeps a press from opening an address. `NoImages` skips measuring and drawing images from the source, including relative paths. The app's `Icons` still draw.
 
 ## Set what assistive technology reads
 

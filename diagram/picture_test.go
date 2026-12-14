@@ -29,7 +29,7 @@ func TestDiagramIconsUseTheAppsSet(t *testing.T) {
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		return core.View{Children: []core.Node{
 			View{TestID: "missing", Source: source},
-			View{TestID: "red", Source: source, Icons: map[string]*core.SVG{"fa:fa-car": mediaSVG(t, "#e13723")}},
+			View{TestID: "red", Source: source, NoImages: true, Icons: map[string]*core.SVG{"fa:fa-car": mediaSVG(t, "#e13723")}},
 			View{TestID: "blue", Source: source, Icons: map[string]*core.SVG{"fa:fa-car": mediaSVG(t, "#2347e1"), "fa:fa-missing": nil}},
 			View{TestID: "current", Source: source, Icons: map[string]*core.SVG{"fa:fa-car": mediaSVG(t, "currentColor")}, Theme: &Theme{Text: red}},
 		}}
@@ -123,4 +123,44 @@ func TestDiagramImagesLoadAndFit(t *testing.T) {
 	app.Post(func() { source.Set(code("")) })
 	app.Settle()
 	app.WaitUntil(5*time.Second, func() bool { return len(images()) == 2 })
+}
+
+// A read-only preview and an interactive view can show the same diagram.
+// Exercise both orders so a cache hit cannot restore or drop a capability.
+func TestDiagramLinkAndImageOptions(t *testing.T) {
+	nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		m := newMeasurer(cx)
+		views := []View{{}, {NoLinks: true}, {NoImages: true}, {NoLinks: true, NoImages: true}}
+		for i, uri := range []string{"../picture.png", "file:///picture.png", "https://example.org/picture.png"} {
+			source := `flowchart LR
+ A[Start] --> B@{ img: "` + uri + `", w: 80, h: 80, constraint: "on" }
+ B --> C@{ img: "` + uri + `", w: 80, h: 80 }
+ click A "https://example.org/help"`
+			for j := range views {
+				v := views[j]
+				if i%2 == 1 {
+					v = views[len(views)-1-j]
+				}
+				for _, width := range []float64{0, 240} {
+					l := v.lay(source, 16, width, m, nil, "")
+					if l.err != nil {
+						t.Error(l.err)
+						continue
+					}
+					var linked, fitted, stretched bool
+					for _, it := range l.scene.Items {
+						linked = linked || it.Link != ""
+						if p := it.Picture; p != nil && p.Image != "" {
+							fitted = fitted || p.Fit
+							stretched = stretched || !p.Fit
+						}
+					}
+					if linked != !v.NoLinks || fitted != !v.NoImages || stretched != !v.NoImages {
+						t.Errorf("%s width %g NoLinks=%t NoImages=%t got link=%t fit=%t stretch=%t", uri, width, v.NoLinks, v.NoImages, linked, fitted, stretched)
+					}
+				}
+			}
+		}
+		return core.View{}
+	})
 }

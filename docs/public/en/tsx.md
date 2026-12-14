@@ -66,6 +66,7 @@ Both take the usual styling props, `errorClass` and `accessibilityLabel`. Each p
 | `Diagram` | `fontSize` | The size of the labels |
 | `Diagram` | `theme` | The colors to change, such as `{ surface: "#663399" }` |
 | `Diagram` | `icons` | SVGs by icon name |
+| `Diagram` | `links`, `images` | Set either to `false` to disable opening links or loading images from the diagram |
 
 `Formula` always uses the built-in math font.
 

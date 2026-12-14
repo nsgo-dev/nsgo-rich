@@ -32,6 +32,10 @@ type View struct {
 	ThemeFunc func() *Theme
 	// Icons supplies SVG documents by the names used in the source, such as "fa:fa-car". Missing or nil entries leave icons out. Render snapshots the map; SVGs may be shared with core.Icon.
 	Icons map[string]*core.SVG
+	// NoLinks keeps a press from opening links supplied by the diagram.
+	NoLinks bool
+	// NoImages omits images supplied by the diagram. Icons from the app still draw.
+	NoImages bool
 	// Label is what assistive technology reads in place of the diagram's title and description.
 	Label     string
 	Class     string
@@ -103,13 +107,14 @@ type laidOut struct {
 
 // layoutKey is what a diagram's layout depends on.
 type layoutKey struct {
-	source string
-	size   float64
-	width  float64
-	icons  string
+	source            string
+	size              float64
+	width             float64
+	icons             string
+	noLinks, noImages bool
 }
 
-// layouts keeps diagrams laid out by source, font size, available width and available icons, so a diagram a list shows again, or one each copy of a chat shows, is laid out once at each width. A layout measures with the platform's text engine, which every diagram of the process shares.
+// layouts keeps diagrams laid out by source, font size, available width, available icons and the link and image settings, so a diagram a list shows again, or one each copy of a chat shows, is laid out once at each width. A layout measures with the platform's text engine, which every diagram of the process shares.
 var layouts = struct {
 	sync.Mutex
 	m map[layoutKey]laidOut
@@ -119,8 +124,8 @@ var layouts = struct {
 const maxLayouts = 256
 
 // lay parses and lays out source at size within width, measuring labels with m and reserving room for the icons available; zero width leaves it unbounded.
-func lay(source string, size, width float64, m *measurer, icons map[string]*core.SVG, iconKey string) laidOut {
-	key := layoutKey{source: source, size: size, width: width, icons: iconKey}
+func (v View) lay(source string, size, width float64, m *measurer, icons map[string]*core.SVG, iconKey string) laidOut {
+	key := layoutKey{source: source, size: size, width: width, icons: iconKey, noLinks: v.NoLinks, noImages: v.NoImages}
 	layouts.Lock()
 	l, ok := layouts.m[key]
 	layouts.Unlock()
@@ -131,7 +136,8 @@ func lay(source string, size, width float64, m *measurer, icons map[string]*core
 	if err == nil {
 		l.scene, err = d.Layout(&layout.Options{
 			Measurer: m, FontSize: size, MaxWidth: width,
-			Icons:        func(name string) bool { return icons[name] != nil },
+			Icons:   func(name string) bool { return icons[name] != nil },
+			NoLinks: v.NoLinks, NoImages: v.NoImages,
 			ImageSchemes: []string{"http", "https", "asset", "file", "blob"},
 		})
 	}
@@ -175,7 +181,7 @@ func (v View) Render(cx *core.Scope) core.Node {
 		if src == "" {
 			return laidOut{err: errEmpty}
 		}
-		return lay(src, float64(size)*float64(env.FontScale()), float64(width), m, icons, iconKey)
+		return v.lay(src, float64(size)*float64(env.FontScale()), float64(width), m, icons, iconKey)
 	}
 	equal := func(a, b laidOut) bool { return a.scene == b.scene && a.err == b.err }
 	natural := core.NewMemoFunc(cx, func() laidOut { return layoutAt(0) }, equal)

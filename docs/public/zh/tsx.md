@@ -66,6 +66,7 @@ import { Diagram, Formula } from "nsgo-rich";
 | `Diagram` | `fontSize` | 标签的字号 |
 | `Diagram` | `theme` | 要更改的颜色，如 `{ surface: "#663399" }` |
 | `Diagram` | `icons` | 各图标名称对应的 SVG |
+| `Diagram` | `links`、`images` | 设为 `false` 可分别禁止打开图中链接、加载图中图片 |
 
 `Formula` 始终使用内置的数学字体。
 

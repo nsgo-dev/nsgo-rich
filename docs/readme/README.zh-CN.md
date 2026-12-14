@@ -87,7 +87,7 @@ textview.TextView{Markdown: source, Plugins: []textview.Plugin{diagram.Plugin()}
 ## 独立视图
 
 - **`formula.View`**：在任意位置显示公式——`Source` 是 `Dialect`（`formula.TeX` 或 `formula.Typst`）写的公式，`Display` 表示单独成行的行间公式。
-- **`diagram.View`**：在任意位置显示图表，按容器宽度排版。`Icons` 把 `"fa:fa-car"` 这样的 Mermaid 名称映射到 `*core.SVG` 文档，`Label` 覆盖辅助技术读出的内容。
+- **`diagram.View`**：在任意位置显示图表，按容器宽度排版。`Icons` 把 `"fa:fa-car"` 这样的 Mermaid 名称映射到 `*core.SVG` 文档，`Label` 覆盖辅助技术读出的内容。静态预览可设置 `NoLinks` 和 `NoImages`，这样不会打开链接或加载图中指定的图片。
 
 ## 跟随 ui 调色板
 
@@ -154,7 +154,7 @@ import { Diagram, Formula } from "nsgo-rich";
 ```
 
 - `Formula` 接受 `source`、`dialect`（`"tex"` 或 `"typst"`，类型为 `FormulaDialect`）、`display`、`streaming`、`accessibilityLabel` 和常用的样式属性，使用默认渲染器。
-- `Diagram` 接受 `source`、`fontSize`、部分 `theme`（`DiagramTheme`）、`icons`、`accessibilityLabel` 和常用的样式属性。
+- `Diagram` 接受 `source`、`fontSize`、部分 `theme`（`DiagramTheme`）、`icons`、`links`、`images`、`accessibilityLabel` 和常用的样式属性。
 - 沙箱中的代码包只有在其 `tsx.Sandbox` 的 `Modules` 列出 `"nsgo-rich"` 时才能导入该模块。
 
 ## 平台
