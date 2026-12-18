@@ -17,10 +17,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/oneo-me"><img alt="GitHub" src="https://img.shields.io/badge/GitHub-oneo--me-181717?logo=github&logoColor=white"></a>
-  <a href="https://oneo.me"><img alt="博客" src="https://img.shields.io/badge/%E5%8D%9A%E5%AE%A2-oneo.me-0969da"></a>
-  <a href="https://x.com/oneo666"><img alt="X" src="https://img.shields.io/badge/X-%40oneo666-000000?logo=x&logoColor=white"></a>
-  <a href="https://github.com/sponsors/oneo-me"><img alt="GitHub 赞助" src="https://img.shields.io/badge/GitHub%20%E8%B5%9E%E5%8A%A9-ea4aaa?logo=githubsponsors&logoColor=white"></a>
+  <a href="https://nsgo.dev"><img alt="官网" src="https://img.shields.io/badge/%E5%AE%98%E7%BD%91-nsgo.dev-0969da"></a>
+  <a href="https://nsgo.dev/sponsors/"><img alt="赞助" src="https://img.shields.io/badge/%E8%B5%9E%E5%8A%A9-NSGo-ea4aaa"></a>
 </p>
 
 <p align="center">
@@ -87,7 +85,9 @@ textview.TextView{Markdown: source, Plugins: []textview.Plugin{diagram.Plugin()}
 ## 独立视图
 
 - **`formula.View`**：在任意位置显示公式——`Source` 是 `Dialect`（`formula.TeX` 或 `formula.Typst`）写的公式，`Display` 表示单独成行的行间公式。
-- **`diagram.View`**：在任意位置显示图表，按容器宽度排版。`Icons` 把 `"fa:fa-car"` 这样的 Mermaid 名称映射到 `*core.SVG` 文档，`Label` 覆盖辅助技术读出的内容。静态预览可设置 `NoLinks` 和 `NoImages`，这样不会打开链接或加载图中指定的图片。
+- **`diagram.View`**：在任意位置显示图表，按容器宽度排版。
+  - `Icons` 把 `"fa:fa-car"` 这样的 Mermaid 名称映射到 `*core.SVG` 文档，`Label` 覆盖辅助技术读出的内容。
+  - 设置 `NoLinks` 和 `NoImages` 后，预览不会打开链接，也不会加载图中指定的图片。
 
 ## 跟随 ui 调色板
 

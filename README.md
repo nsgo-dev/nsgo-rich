@@ -17,10 +17,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/oneo-me"><img alt="GitHub" src="https://img.shields.io/badge/GitHub-oneo--me-181717?logo=github&logoColor=white"></a>
-  <a href="https://oneo.me"><img alt="Blog" src="https://img.shields.io/badge/Blog-oneo.me-0969da"></a>
-  <a href="https://x.com/oneo666"><img alt="X" src="https://img.shields.io/badge/X-%40oneo666-000000?logo=x&logoColor=white"></a>
-  <a href="https://github.com/sponsors/oneo-me"><img alt="GitHub Sponsors" src="https://img.shields.io/badge/GitHub%20Sponsors-ea4aaa?logo=githubsponsors&logoColor=white"></a>
+  <a href="https://nsgo.dev"><img alt="Website" src="https://img.shields.io/badge/Website-nsgo.dev-0969da"></a>
+  <a href="https://nsgo.dev/sponsors/"><img alt="Sponsors" src="https://img.shields.io/badge/Sponsors-NSGo-ea4aaa"></a>
 </p>
 
 <p align="center">
@@ -87,7 +85,9 @@ The same `Plugins` field works on `ui.TextView`, and `textview.Provide` gives pl
 ## Standalone views
 
 - **`formula.View`** shows a formula anywhere: `Source` in `Dialect` (`formula.TeX` or `formula.Typst`), and `Display` for a formula on a line of its own.
-- **`diagram.View`** shows a diagram anywhere, laid out to its container's width. Its `Icons` maps Mermaid names such as `"fa:fa-car"` to `*core.SVG` documents, and `Label` overrides what assistive technology reads. Set `NoLinks` and `NoImages` for a preview that opens no links and loads no diagram images.
+- **`diagram.View`** shows a diagram anywhere, laid out to its container's width.
+  - `Icons` maps Mermaid names such as `"fa:fa-car"` to `*core.SVG` documents, and `Label` overrides what assistive technology reads.
+  - `NoLinks` and `NoImages` make a preview that opens no links and loads no diagram images.
 
 ## Follow the ui palette
 
