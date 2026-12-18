@@ -172,6 +172,50 @@ func TestViewFollowsTheAppearanceAndItsTheme(t *testing.T) {
 	}
 }
 
+func TestTransparentBackgroundKeepsLabelContrast(t *testing.T) {
+	const source = `flowchart LR
+  A[Light] ---|edge| B[Dark] --- C[Custom]
+  style A fill:#fee2e2,stroke:#dc2626
+  style B fill:#1f2937
+  style C fill:#dbeafe,color:#123456`
+	opaque := &Theme{Background: core.RGB(0xfff4dc), Text: core.RGB(0x112233)}
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		return core.View{Children: []core.Node{
+			View{TestID: "clear", Source: source, Theme: &Theme{Background: core.Transparent}},
+			View{TestID: "opaque", Source: source, Theme: opaque},
+		}}
+	}, nsgotest.Size(800, 300))
+	check := func(id string, onLight, onDark, edge core.Color) {
+		t.Helper()
+		labels := map[string]core.Color{}
+		var fill core.Color
+		for _, op := range app.Find(id).Ops {
+			switch op.Kind {
+			case core.DrawFillColor:
+				fill = op.Color
+			case core.DrawFillText:
+				labels[op.Text] = fill
+			}
+		}
+		for text, want := range map[string]core.Color{"Light": onLight, "Dark": onDark, "Custom": core.RGB(0x123456), "edge": edge} {
+			if got := labels[text]; got != want {
+				t.Errorf("%s: %q drawn in %#x, want %#x", id, text, got, want)
+			}
+		}
+	}
+	app.SetEnvironment(core.Environment{Dark: false})
+	light := defaultTheme(false)
+	check("id:clear", color(light.Fg, 1), color(light.Bg, 1), color(light.Fg, 1))
+	check("id:opaque", opaque.Text, opaque.Background, opaque.Text)
+	if slices.Contains(fills(app.Find("id:clear")), color(light.Bg, 1)) || !slices.Contains(fills(app.Find("id:opaque")), opaque.Background) {
+		t.Error("the edge label background did not follow the theme")
+	}
+	app.Screenshot("diagram-label-contrast")
+	app.SetEnvironment(core.Environment{Dark: true})
+	dark := defaultTheme(true)
+	check("id:clear", color(dark.Bg, 1), color(dark.Fg, 1), color(dark.Fg, 1))
+}
+
 func TestViewFallsBackToItsSource(t *testing.T) {
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		return core.View{Children: []core.Node{

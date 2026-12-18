@@ -24,8 +24,16 @@ type painter struct {
 	images map[string]core.Size
 }
 
-// paint draws sc on d, in the order of its items, in look's colors, measuring its labels' spans with m.
-func paint(d *core.Drawing, sc *scene.Scene, look *style.Look, m *measurer, icons map[string]*core.SVG, images map[string]core.Size) {
+// paint draws sc on d, in the order of its items, measuring its labels' spans with m.
+func paint(d *core.Drawing, sc *scene.Scene, theme *Theme, dark bool, m *measurer, icons map[string]*core.SVG, images map[string]core.Size) {
+	look := theme.look(dark)
+	// limu chooses label ink between Fg and Bg by contrast, ignoring alpha. Keep the actual Bg for patches, hollow markers and shading.
+	var ink *style.Look
+	if look.Theme.Bg.A == 0 {
+		th := *look.Theme
+		th.Bg = defaultTheme(dark).Bg
+		ink = &style.Look{Theme: &th}
+	}
 	p := painter{d: d, look: look, m: m, icons: icons, images: images}
 	for i := range sc.Items {
 		it := &sc.Items[i]
@@ -33,6 +41,9 @@ func paint(d *core.Drawing, sc *scene.Scene, look *style.Look, m *measurer, icon
 			continue
 		}
 		s := look.Resolve(string(it.Role), it.Style, it.Author)
+		if ink != nil && it.Label != nil && (it.Style.OnFill || it.Style.Ground.Visible() || it.Style.TextGround.Visible()) {
+			s.Text = ink.Cascade(string(it.Role), it.Style, it.Author).Text.Color(ink.Theme)
+		}
 		p.parts(it, s)
 		p.ends(it, s)
 		p.picture(it, s)
