@@ -18,7 +18,7 @@ cd notes
 go get github.com/nsgo-dev/nsgo-rich
 ```
 
-NSGo Rich needs NSGo 0.6.0 or later, so this can raise the NSGo version in your `go.mod`.
+NSGo Rich needs NSGo 0.7.0 or later, so this can raise the NSGo version in your `go.mod`.
 
 ## Draw a document
 

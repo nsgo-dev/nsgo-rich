@@ -18,7 +18,7 @@ cd notes
 go get github.com/nsgo-dev/nsgo-rich
 ```
 
-NSGo Rich 需要 NSGo 0.6.0 或更高版本，所以 `go.mod` 里的 NSGo 版本可能随之升高。
+NSGo Rich 需要 NSGo 0.7.0 或更高版本，所以 `go.mod` 里的 NSGo 版本可能随之升高。
 
 ## 画一篇文档
 

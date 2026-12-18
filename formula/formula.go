@@ -306,7 +306,7 @@ func fill(d *core.Drawing, paint display.Paint, errorColor core.Color) {
 	case paint.HasExplicit:
 		c := paint.Explicit
 		d.SetFillColor(core.RGBA(uint32(c.R)<<16|uint32(c.G)<<8|uint32(c.B), float32(c.A)/255))
-	case paint.Role == display.RoleError && errorColor != 0 && errorColor != core.CurrentColor:
+	case paint.Role == display.RoleError && errorColor != 0:
 		d.SetFillColor(errorColor)
 	default:
 		d.FillFromView(core.PaintCurrentColor)
