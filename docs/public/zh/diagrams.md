@@ -56,6 +56,8 @@ ui.TextView{Markdown: source, Plugins: []textview.Plugin{themedDiagram}}
 - 留空（零值）的字段保持默认外观，所以主题可以只设置一种颜色。
 - 颜色固定时改用 `Theme`。两者只能设置一个。
 
+图表的画布保持透明。将 `Theme.Background` 设为 `core.Transparent`，连线标签的底色也会透明。在自定义填充色上，未指定文字颜色的标签会从 `Theme.Text` 和当前外观的默认背景色中选取对比度更高的一种。
+
 ## 添加图标和图片
 
 `Icons` 为图表里用到的图标名称提供 SVG：

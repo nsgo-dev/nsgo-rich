@@ -49,7 +49,8 @@ type View struct {
 
 // Theme is a diagram's colors, as limu's themes name them, and its corners' radius and lines' width, in points. What it leaves zero keeps the appearance's theme, so a theme may change only the colors it names.
 type Theme struct {
-	Background core.Color // behind the diagram, and behind labels on lines
+	// Background is the color behind labels on lines and in hollow markers. With core.Transparent, labels on custom fills still use the appearance's default background for contrast.
+	Background core.Color
 	Text       core.Color
 	Muted      core.Color // secondary text, as the titles of groups
 	Line       core.Color // edges and other lines
@@ -294,7 +295,7 @@ func (v View) Render(cx *core.Scope) core.Node {
 						if v.ThemeFunc != nil {
 							theme = v.ThemeFunc()
 						}
-						paint(d, sc, theme.look(env.Dark()), m, icons, images())
+						paint(d, sc, theme, env.Dark(), m, icons, images())
 					},
 				}},
 			}

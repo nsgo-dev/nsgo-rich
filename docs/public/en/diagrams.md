@@ -56,6 +56,8 @@ ui.TextView{Markdown: source, Plugins: []textview.Plugin{themedDiagram}}
 - Fields left zero keep the default look, so a theme may set one color.
 - For fixed colors, set `Theme` instead. Set only one of the two.
 
+The diagram leaves the canvas clear. Set `Theme.Background` to `core.Transparent` to keep the patches behind edge labels clear too. On custom fills, labels without an explicit color use whichever contrasts more, `Theme.Text` or the appearance's default background.
+
 ## Add icons and pictures
 
 `Icons` gives SVGs to the icon names a diagram uses:
