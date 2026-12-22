@@ -191,6 +191,10 @@ go tool nsgo test -target web
 go tool nsgo check -target all
 ```
 
+## 赞助
+
+<a href="https://blacksmith.sh"><img src="../../.github/sponsors/blacksmith-powered-wob.png" alt="CI powered by Blacksmith" width="300"></a>
+
 ## 许可证
 
 Apache License 2.0；见 [LICENSE](../../LICENSE) 和 [NOTICE](../../NOTICE)，后者注明了 Untie（MIT 或 Apache 2.0）及其 MyGo 适配、limu（MIT）与 Pele（MIT），以及采用 GUST Font License 的 New Computer Modern Math（[formula/fonts/LICENSE](../../formula/fonts/LICENSE)）。
