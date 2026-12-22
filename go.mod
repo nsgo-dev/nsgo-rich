@@ -7,7 +7,7 @@ require (
 	github.com/ebitengine/purego v0.11.3
 	github.com/firede/limu v0.5.2
 	github.com/nsgo-dev/nsgo v0.7.0
-	github.com/nsgo-dev/nsgo-tsx v0.1.1-0.20261218050904-6898e313426d
+	github.com/nsgo-dev/nsgo-tsx v0.2.0
 	golang.org/x/image v0.49.0
 )
 
