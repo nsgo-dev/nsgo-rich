@@ -49,7 +49,7 @@ type View struct {
 
 // Theme is a diagram's colors, as limu's themes name them, and its corners' radius and lines' width, in points. What it leaves zero keeps the appearance's theme, so a theme may change only the colors it names.
 type Theme struct {
-	// Background is the color behind labels on lines and in hollow markers. With core.Transparent, labels on custom fills still use the appearance's default background for contrast.
+	// Background is behind labels on lines and in hollow markers. Where it is not opaque, as core.Transparent, labels and lines on fills are drawn as if it lay over the appearance's default background, so they stay visible.
 	Background core.Color
 	Text       core.Color
 	Muted      core.Color // secondary text, as the titles of groups

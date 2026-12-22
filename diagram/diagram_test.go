@@ -1,6 +1,7 @@
 package diagram
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -214,6 +215,66 @@ func TestTransparentBackgroundKeepsLabelContrast(t *testing.T) {
 	app.SetEnvironment(core.Environment{Dark: true})
 	dark := defaultTheme(true)
 	check("id:clear", color(dark.Bg, 1), color(dark.Fg, 1), color(dark.Fg, 1))
+}
+
+// What is drawn on a fill matches the default look when the background is clear or translucent; only what paints the background itself differs.
+func TestTranslucentBackgroundKeepsInkOnFills(t *testing.T) {
+	sources := map[string]string{
+		"edge in a filled group": "flowchart LR\n subgraph G[Group]\n  A --> B\n end\n style G fill:#fee2e2",
+		"title over an edge":     "flowchart TB\n subgraph G[A long group title here]\n  A --> B\n end\n X --> A",
+		"entity stripes":         "erDiagram\n U {\n  string name\n  int age\n }\n style U fill:#fee2e2",
+		"pie":                    "pie\n \"Cats\" : 60\n \"Dogs\" : 40",
+		"timeline":               "timeline\n section S\n 2020 : one",
+		"branches":               "gitGraph\n commit\n branch dev\n commit",
+		"sequence numbers":       "sequenceDiagram\n autonumber\n A->>B: hi",
+	}
+	backgrounds := map[string]core.Color{"default": 0, "clear": core.Transparent, "translucent": core.RGBA(0xffffff, 0.1)}
+	var source *core.Signal[string]
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		source = core.NewSignal(cx, flowchart)
+		var views []core.Node
+		for id, bg := range backgrounds {
+			views = append(views, View{TestID: id, SourceFunc: source.Get, Theme: &Theme{Background: bg}})
+		}
+		return core.View{Children: views}
+	}, nsgotest.Size(800, 1200))
+	app.SetEnvironment(core.Environment{Dark: false})
+	light := color(defaultTheme(false).Bg, 1)
+	drawn := func(id string, bg core.Color) []string {
+		var out []string
+		var fill, stroke core.Color
+		for _, op := range app.Find("id:" + id).Ops {
+			c := fill
+			switch op.Kind {
+			case core.DrawFillColor:
+				fill = op.Color
+				continue
+			case core.DrawStrokeColor:
+				stroke = op.Color
+				continue
+			case core.DrawStroke, core.DrawStrokeText:
+				c = stroke
+			case core.DrawFill, core.DrawFillText:
+			default:
+				continue
+			}
+			if op.Text == "" && (c == light || c == bg) {
+				continue
+			}
+			out = append(out, fmt.Sprintf("%v %q %08x", op.Kind, op.Text, uint32(c)))
+		}
+		return out
+	}
+	for name, text := range sources {
+		app.Post(func() { source.Set(text) })
+		app.Settle()
+		want := drawn("default", light)
+		for _, kind := range []string{"clear", "translucent"} {
+			if got := drawn(kind, backgrounds[kind]); !slices.Equal(got, want) {
+				t.Errorf("%s on a %s background draws\n%q, want\n%q", name, kind, got, want)
+			}
+		}
+	}
 }
 
 func TestViewFallsBackToItsSource(t *testing.T) {

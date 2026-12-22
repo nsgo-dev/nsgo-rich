@@ -1,3 +1,3 @@
 ### Fixed
 
-- Keep Mermaid labels visible on custom fills with a transparent theme background (#18 by @iFwu).
+- Keep Mermaid labels and lines on fills visible with a transparent or translucent theme background (#18 by @iFwu).
