@@ -93,6 +93,16 @@ diagram.View{Source: source, NoLinks: true, NoImages: true}
 
 `NoLinks` keeps a press from opening an address. `NoImages` skips measuring and drawing images from the source, including relative paths. The app's `Icons` still draw.
 
+## Select and copy labels
+
+Set `Selectable` on `diagram.View` to let users drag-select and copy text from node labels, edge labels, titles and other diagram text through NSGo's native selection, keyboard shortcuts and context menus:
+
+```go
+diagram.View{Source: source, Selectable: true}
+```
+
+When placed inside an enclosing selectable `core.View`, selections flow across surrounding text and diagram labels together. Links and hover tooltips stay active.
+
 ## Set what assistive technology reads
 
 A diagram reads its Mermaid title and description:

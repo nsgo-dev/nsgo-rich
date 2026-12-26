@@ -20,10 +20,14 @@ const miterLimit = 4
 // so rounded boxes hit their precompiled path under default themes.
 const defaultBoxRadius = 4.0
 
-// compiledScene caches immutable core.Path geometry for a scene across paints.
+// compiledScene caches immutable core.Path geometry and selectable label metadata
+// for a scene across paints.
 type compiledScene struct {
 	once  sync.Once
 	items []compiledItem
+
+	selOnce sync.Once
+	sel     selectableScene
 }
 
 type compiledItem struct {

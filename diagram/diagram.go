@@ -36,6 +36,12 @@ type View struct {
 	NoLinks bool
 	// NoImages omits images supplied by the diagram. Icons from the app still draw.
 	NoImages bool
+	// Selectable lets the user select and copy text in the diagram's labels, integrating with NSGo's native text selection, keyboard copy (Cmd/Ctrl+C), Select All (Cmd/Ctrl+A), context menus and any enclosing selectable view.
+	Selectable bool
+	// OnTextSelection, with Selectable, receives the selection as the user moves it, as core.View.OnTextSelection does.
+	OnTextSelection func(core.TextSelection)
+	// Ref refers to the root view, as core.View.Ref does.
+	Ref *core.Ref
 	// Label is what assistive technology reads in place of the diagram's title and description.
 	Label     string
 	Class     string
@@ -254,24 +260,81 @@ func (v View) Render(cx *core.Scope) core.Node {
 	return core.Show{
 		When: failed.Get,
 		Then: func(cx *core.Scope) core.Node {
-			return core.Text{ContentFunc: source, Class: v.ErrorClass, Style: v.ErrorStyle, TestID: v.TestID}
+			t := core.Text{ContentFunc: source, Class: v.ErrorClass, Style: v.ErrorStyle, TestID: v.TestID}
+			if v.Selectable {
+				t.Selectable = core.SelectableOn
+			}
+			return t
 		},
 		Else: func(cx *core.Scope) core.Node {
 			hovered := core.NewSignal[*scene.Item](cx, nil)
-			canvasSize := core.NewSignal(cx, core.Size{})
+			canvasBounds := core.NewSignal(cx, core.Bounds{})
 			// at maps a point in the canvas to the scene as Draw places it: centered across any room left after fitting, and stretched only vertically.
 			at := func(p core.Point) *scene.Item {
 				sc := laid.Get().scene
-				sz := canvasSize.GetUntracked()
+				sz := canvasBounds.GetUntracked().Size
 				if sc == nil || sc.Width <= 0 || sc.Height <= 0 || sz.Width <= 0 || sz.Height <= 0 {
 					return nil
 				}
 				x := float64(p.X) - max(0, (float64(sz.Width)-sc.Width)/2)
 				return itemAt(sc, scene.Point{X: x, Y: float64(p.Y) * sc.Height / float64(sz.Height)}, 4)
 			}
+			canvas := core.Canvas{
+				Style: core.Style{Width: core.Pct(100), Height: core.Pct(100)},
+				OnLayout: func(b core.Bounds) {
+					width.Set(b.Size.Width)
+					canvasBounds.Set(b)
+				},
+				LabelFunc: func() string {
+					if v.Label != "" {
+						return v.Label
+					}
+					return label(msgs(), laid.Get().scene)
+				},
+				Draw: func(d *core.Drawing, sz core.Size) {
+					l := laid.Get()
+					sc := l.scene
+					if sc == nil || sc.Width <= 0 || sc.Height <= 0 {
+						return
+					}
+					// Reflow keeps labels in their measured font size. Any room left after fitting centers the scene without stretching it.
+					d.Translate(max(0, (float32(sz.Width)-float32(sc.Width))/2), 0)
+					d.Scale(1, float32(sz.Height)/float32(sc.Height))
+					theme := v.Theme
+					if v.ThemeFunc != nil {
+						theme = v.ThemeFunc()
+					}
+					paint(d, sc, l.compiled, theme, env.Dark(), m, icons, images())
+				},
+			}
+			var children []core.Node
+			var viewTestID string
+			if v.Selectable {
+				viewTestID = v.TestID
+				children = []core.Node{canvas, v.selectableOverlay(cx, laid, canvasBounds, styles, env.Dark)}
+			} else {
+				canvas.TestID = v.TestID
+				// Without links a press belongs to the view around the diagram, such as a button that opens it large.
+				canvas.StyleFunc = func() core.Style {
+					if sc := laid.Get().scene; sc == nil || !slices.ContainsFunc(sc.Items, func(it scene.Item) bool { return it.Link != "" }) {
+						return core.Style{PointerEvents: core.PointerEventsNone}
+					}
+					return core.Style{}
+				}
+				canvas.OnPress = func(e core.PressEvent) {
+					if it := at(e.Position); it != nil && it.Link != "" {
+						cx.OpenURL(it.Link, nil)
+					}
+				}
+				children = []core.Node{canvas}
+			}
 			// The view around the canvas takes the canvas's size and the pointer's moves for tooltips; the canvas fills it and takes presses for links, so a diagram without links is no focus stop.
 			return core.View{
-				Class: v.Class,
+				Class:           v.Class,
+				Selectable:      v.Selectable,
+				OnTextSelection: v.OnTextSelection,
+				Ref:             v.Ref,
+				TestID:          viewTestID,
 				StyleFunc: func() core.Style {
 					s := styles()
 					// Keep the unbounded preferred width so widening a container can restore the original direction after a narrow layout.
@@ -294,7 +357,8 @@ func (v View) Render(cx *core.Scope) core.Node {
 						Height: core.Pt(core.Points(sc.Height)), AlignSelf: core.AlignStart}.Merge(s)
 				},
 				OnMouseMove: func(e core.MouseEvent) {
-					it := at(e.Position)
+					b := canvasBounds.GetUntracked()
+					it := at(core.Point{X: e.Position.X - b.Origin.X, Y: e.Position.Y - b.Origin.Y})
 					if it == nil || it.Tooltip == "" {
 						it = nil
 					}
@@ -310,47 +374,7 @@ func (v View) Render(cx *core.Scope) core.Node {
 						return ""
 					},
 				},
-				Children: []core.Node{core.Canvas{
-					Style: core.Style{Width: core.Pct(100), Height: core.Pct(100)},
-					// Without links a press belongs to the view around the diagram, such as a button that opens it large.
-					StyleFunc: func() core.Style {
-						if sc := laid.Get().scene; sc == nil || !slices.ContainsFunc(sc.Items, func(it scene.Item) bool { return it.Link != "" }) {
-							return core.Style{PointerEvents: core.PointerEventsNone}
-						}
-						return core.Style{}
-					},
-					OnLayout: func(b core.Bounds) {
-						width.Set(b.Size.Width)
-						canvasSize.Set(b.Size)
-					},
-					OnPress: func(e core.PressEvent) {
-						if it := at(e.Position); it != nil && it.Link != "" {
-							cx.OpenURL(it.Link, nil)
-						}
-					},
-					TestID: v.TestID,
-					LabelFunc: func() string {
-						if v.Label != "" {
-							return v.Label
-						}
-						return label(msgs(), laid.Get().scene)
-					},
-					Draw: func(d *core.Drawing, sz core.Size) {
-						l := laid.Get()
-						sc := l.scene
-						if sc == nil || sc.Width <= 0 || sc.Height <= 0 {
-							return
-						}
-						// Reflow keeps labels in their measured font size. Any room left after fitting centers the scene without stretching it.
-						d.Translate(max(0, (float32(sz.Width)-float32(sc.Width))/2), 0)
-						d.Scale(1, float32(sz.Height)/float32(sc.Height))
-						theme := v.Theme
-						if v.ThemeFunc != nil {
-							theme = v.ThemeFunc()
-						}
-						paint(d, sc, l.compiled, theme, env.Dark(), m, icons, images())
-					},
-				}},
+				Children: children,
 			}
 		},
 	}
