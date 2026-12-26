@@ -105,6 +105,20 @@ func TestDiagramLinksOpenAndTooltipsFollowItems(t *testing.T) {
 	}
 }
 
+// A press on a diagram without links is one on what it stands in; a linked item keeps its own.
+func TestPressWithoutLinksReachesTheViewAround(t *testing.T) {
+	for source, want := range map[string]int{"flowchart LR\n  A --> B": 1, "flowchart LR\n  A --> B\n  click A \"https://example.com/help\"": 0} {
+		pressed := 0
+		app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+			return core.View{TestID: "around", OnPress: func(core.PressEvent) { pressed++ }, Children: []core.Node{View{TestID: "d", Source: source}}}
+		})
+		app.PressAt("id:d", core.Point{X: 20, Y: core.Points(app.Find("id:d").Frame.Size.Height / 2)})
+		if pressed != want || len(app.OpenedURLs) != 1-want {
+			t.Errorf("a press on %q reached the view around it %d times and opened %v, want %d times", source, pressed, app.OpenedURLs, want)
+		}
+	}
+}
+
 // A label's spans are drawn in their faces: a bold span in bold, as it was measured.
 func TestLabelsDrawInTheirFaces(t *testing.T) {
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {

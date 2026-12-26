@@ -312,6 +312,13 @@ func (v View) Render(cx *core.Scope) core.Node {
 				},
 				Children: []core.Node{core.Canvas{
 					Style: core.Style{Width: core.Pct(100), Height: core.Pct(100)},
+					// Without links a press belongs to the view around the diagram, such as a button that opens it large.
+					StyleFunc: func() core.Style {
+						if sc := laid.Get().scene; sc == nil || !slices.ContainsFunc(sc.Items, func(it scene.Item) bool { return it.Link != "" }) {
+							return core.Style{PointerEvents: core.PointerEventsNone}
+						}
+						return core.Style{}
+					},
 					OnLayout: func(b core.Bounds) {
 						width.Set(b.Size.Width)
 						canvasSize.Set(b.Size)
