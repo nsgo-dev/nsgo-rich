@@ -89,7 +89,7 @@ func TestDiagramDeclarations(t *testing.T) {
 		t.Fatalf("Module = %q; want %q", diagramtsx.Module, "nsgo-rich")
 	}
 	d := tsx.Declarations()["types/"+diagramtsx.Module+".d.ts"]
-	for _, want := range []string{"export declare const Diagram:", "export interface DiagramTheme", "theme?: DiagramTheme", "radius?: number", "strokeWidth?: number", "links?: boolean", "images?: boolean"} {
+	for _, want := range []string{"export declare const Diagram:", "export interface DiagramTheme", "theme?: DiagramTheme", "radius?: number", "strokeWidth?: number", "links?: boolean", "images?: boolean", "selectable?: boolean"} {
 		if !strings.Contains(d, want) {
 			t.Errorf("diagram declarations lack %q", want)
 		}
@@ -126,5 +126,20 @@ mount(() => <Diagram testID="guide" source={source} images={false} links={false}
 	app.PressAt("id:guide", core.Point{X: 20, Y: core.Points(v.Frame.Size.Height / 2)})
 	if len(app.OpenedURLs) != 0 {
 		t.Fatalf("opened %v", app.OpenedURLs)
+	}
+}
+
+func TestDiagramSelectable(t *testing.T) {
+	app := start(t, `import { mount } from "nsgo";
+import { Diagram } from "nsgo-rich";
+mount(() => <Diagram testID="sel" source={"flowchart LR\n  A[Start] --> B[Done]"} selectable={true} />);`)
+	d := app.Find("id:sel")
+	if !d.Props.SelectionArea {
+		t.Fatal("TSX Diagram selectable={true} is not a SelectionArea")
+	}
+	app.SelectTextRange("id:sel", "text:Start", 0, "text:Done", 4)
+	app.Key("mod+c")
+	if !strings.Contains(app.Clipboard, "Start") || !strings.Contains(app.Clipboard, "Done") {
+		t.Fatalf("copied %q, want diagram labels", app.Clipboard)
 	}
 }

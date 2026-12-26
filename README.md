@@ -88,6 +88,7 @@ The same `Plugins` field works on `ui.TextView`, and `textview.Provide` gives pl
 - **`diagram.View`** shows a diagram anywhere, laid out to its container's width.
   - `Icons` maps Mermaid names such as `"fa:fa-car"` to `*core.SVG` documents, and `Label` overrides what assistive technology reads.
   - `NoLinks` and `NoImages` make a preview that opens no links and loads no diagram images.
+  - `Selectable` enables native text selection and copying across diagram labels while preserving links and tooltips.
 
 ## Follow the ui palette
 
@@ -154,7 +155,7 @@ import { Diagram, Formula } from "nsgo-rich";
 ```
 
 - `Formula` takes `source`, `dialect` (`"tex"` or `"typst"`, `FormulaDialect`), `display`, `streaming`, `accessibilityLabel` and the usual styling props; it uses the default renderer.
-- `Diagram` takes `source`, `fontSize`, a partial `theme` (`DiagramTheme`), `icons`, `links`, `images`, `accessibilityLabel` and the usual styling props.
+- `Diagram` takes `source`, `fontSize`, a partial `theme` (`DiagramTheme`), `icons`, `links`, `images`, `selectable`, `accessibilityLabel` and the usual styling props.
 - A sandboxed bundle imports from `"nsgo-rich"` only when its `tsx.Sandbox` lists `"nsgo-rich"` in `Modules`.
 
 ## Platforms

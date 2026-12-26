@@ -93,6 +93,16 @@ diagram.View{Source: source, NoLinks: true, NoImages: true}
 
 `NoLinks` 禁止点击打开链接。`NoImages` 跳过图表源码中指定图片的测量和绘制，包括相对路径。应用提供的 `Icons` 仍会显示。
 
+## 选择和复制标签文本
+
+在 `diagram.View` 上设置 `Selectable` 后，用户可以通过 NSGo 的原生文本选择、快捷键和右键菜单，拖选并复制节点标签、连线标签、标题等图表文本：
+
+```go
+diagram.View{Source: source, Selectable: true}
+```
+
+当图表位于外层可选择的 `core.View` 中时，选区会与周围文本连成一体，同时保留链接点击和悬停提示。
+
 ## 设置辅助技术读出的内容
 
 图表会读出 Mermaid 里的标题和描述：
