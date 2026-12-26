@@ -22,3 +22,32 @@ func TestItemAtHitsTopmostLabelsAndEdges(t *testing.T) {
 		t.Fatalf("empty hit = %#v, want nil", got)
 	}
 }
+
+func TestItemAtHitsCurvedEdgesAndMarkers(t *testing.T) {
+	curved := scene.Item{
+		Kind: scene.Edge,
+		Link: "https://example.com/curve",
+		Parts: []scene.Part{{
+			Path:  new(scene.Path).MoveTo(0, 0).CubeTo(0, 40, 40, 40, 40, 0),
+			Paint: scene.StrokeOnly,
+		}},
+		Ends: [2]scene.Marker{{
+			Type: "arrow_point",
+			At:   scene.Point{X: 40, Y: 0},
+			DX:   0, DY: -1,
+		}},
+	}
+	sc := &scene.Scene{Items: []scene.Item{curved}}
+	// Near curve apex (20, 30)
+	if got := itemAt(sc, scene.Point{X: 20, Y: 30}, 4); got != &sc.Items[0] {
+		t.Fatalf("curved edge apex hit = %#v, want curved edge", got)
+	}
+	// Far outside bounding box
+	if got := itemAt(sc, scene.Point{X: 200, Y: 200}, 4); got != nil {
+		t.Fatalf("far miss = %#v, want nil", got)
+	}
+	// Near marker base at (40, 4)
+	if got := itemAt(sc, scene.Point{X: 40, Y: 4}, 4); got != &sc.Items[0] {
+		t.Fatalf("marker hit = %#v, want curved edge", got)
+	}
+}

@@ -119,12 +119,7 @@ func (v View) Render(cx *core.Scope) core.Node {
 	}, func(a, b *layout) bool { return a == b })
 	failed := core.NewMemo(cx, func() bool { return lay.Get().failed })
 	copyItem := core.NewMemoFunc(cx, func() *core.ClipboardItem {
-		src := source()
-		if src == "" {
-			return nil
-		}
-		item := ClipboardItem(src, v.Dialect, v.Display)
-		return &item
+		return lay.Get().clipboard()
 	}, func(a, b *core.ClipboardItem) bool {
 		if a == b {
 			return true
@@ -140,6 +135,12 @@ func (v View) Render(cx *core.Scope) core.Node {
 		return true
 	})
 	msgs := func() locales.Messages { return locales.For(cx) }
+	labelText := core.NewMemo(cx, func() string {
+		if v.Label != "" {
+			return v.Label
+		}
+		return speak(msgs(), lay.Get().description)
+	})
 	diagnostics := func() []untie.Diagnostic {
 		if v.DiagnosticsFunc != nil {
 			return v.DiagnosticsFunc()
@@ -230,12 +231,7 @@ func (v View) Render(cx *core.Scope) core.Node {
 					}
 					return placeholder
 				},
-				LabelFunc: func() string {
-					if v.Label != "" {
-						return v.Label
-					}
-					return speak(msgs(), lay.Get().description)
-				},
+				LabelFunc:    labelText.Get,
 				CopyItemFunc: copyItem.Get,
 				Draw: func(d *core.Drawing, size core.Size) {
 					l := lay.Get()
@@ -284,17 +280,28 @@ func (v View) Render(cx *core.Scope) core.Node {
 
 // fitting returns the layout a display formula's canvas of size was laid out for: natural, or the wrapped layout of the width it was measured at. Layout measures the canvas at more than one width, at its least as well as at the width it then takes, so the last layout measured need not be the canvas's; the em box whose shape is the canvas's is.
 func fitting(size core.Size, natural *layout, wrapped map[layoutKey]*layout) *layout {
-	if size.Width <= 0 || size.Height <= 0 {
+	if size.Width <= 0 || size.Height <= 0 || len(wrapped) == 0 {
 		return natural
 	}
-	aspect := float64(size.Width / size.Height)
-	off := func(l *layout) float64 {
-		return math.Abs(math.Log(float64(l.em.Width/(l.em.Ascent+l.em.Descent)) / aspect))
+	aspect := float64(size.Width) / float64(size.Height)
+	aspectDiff := func(l *layout) float64 {
+		h := float64(l.em.Ascent + l.em.Descent)
+		if !(l.em.Width > 0 && h > 0) {
+			return math.Inf(1)
+		}
+		ratio := (float64(l.em.Width) / h) / aspect
+		if ratio < 1 {
+			return 1 / ratio
+		}
+		return ratio
 	}
 	best := natural
+	bestOff := aspectDiff(best)
 	for _, l := range wrapped {
-		if !l.failed && l.drawn && l.em.Width > 0 && l.em.Ascent+l.em.Descent > 0 && off(l) < off(best) {
-			best = l
+		if !l.failed && l.drawn && l.em.Width > 0 && l.em.Ascent+l.em.Descent > 0 {
+			if d := aspectDiff(l); d < bestOff {
+				best, bestOff = l, d
+			}
 		}
 	}
 	return best

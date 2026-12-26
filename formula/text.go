@@ -40,7 +40,7 @@ func (r *Renderer) withSystemText(l *layout, measure func(string, core.Font) cor
 	if err != nil || box == nil {
 		return l
 	}
-	out := &layout{key: l.key, description: l.description, drawn: true}
+	out := &layout{key: l.key, description: l.description, copy: l.copy, drawn: true}
 	out.drawBox(box, texts)
 	return out
 }
@@ -64,7 +64,7 @@ func replaySystemText(root *ir.Formula, missingRuns []untie.MissingFallback, lan
 // their assigned marker identity. Both the main thread and the browser worker
 // run the exact same deterministic walk so marker identities match.
 func rewriteSystemText(root *ir.Formula, missingRuns []untie.MissingFallback, language string, measure func(string, core.Font) core.TextMetrics) map[identity.NodeID]systemRun {
-	texts := map[identity.NodeID]systemRun{}
+	texts := make(map[identity.NodeID]systemRun, len(missingRuns))
 	// Parsed nodes have no assigned identities. Reserve our marker identities above any existing one so this also stays valid if the parser adds them.
 	var next identity.NodeID
 	_ = ir.WalkFormula(root, untie.Limits{}, func(n ir.Node) bool {
@@ -130,53 +130,58 @@ func rewriteSystemText(root *ir.Formula, missingRuns []untie.MissingFallback, la
 			texts[next] = systemRun{text: text.Text, font: font, metrics: m}
 			return box
 		}
-		child := func(n ir.Node) ir.Node { return rewrite(n, variant, paint) }
 		switch n := n.(type) {
 		case *ir.Row:
 			for i := range n.Items {
-				n.Items[i] = child(n.Items[i])
+				n.Items[i] = rewrite(n.Items[i], variant, paint)
 			}
 		case *ir.Fraction:
-			n.Numerator, n.Denominator = child(n.Numerator), child(n.Denominator)
+			n.Numerator = rewrite(n.Numerator, variant, paint)
+			n.Denominator = rewrite(n.Denominator, variant, paint)
 		case *ir.Radical:
-			n.Radicand, n.Index = child(n.Radicand), child(n.Index)
+			n.Radicand = rewrite(n.Radicand, variant, paint)
+			n.Index = rewrite(n.Index, variant, paint)
 		case *ir.Scripts:
-			n.BaseItem, n.Top, n.Bottom = child(n.BaseItem), child(n.Top), child(n.Bottom)
-			n.TopLeft, n.BottomLeft = child(n.TopLeft), child(n.BottomLeft)
-			n.TopRight, n.BottomRight = child(n.TopRight), child(n.BottomRight)
+			n.BaseItem = rewrite(n.BaseItem, variant, paint)
+			n.Top = rewrite(n.Top, variant, paint)
+			n.Bottom = rewrite(n.Bottom, variant, paint)
+			n.TopLeft = rewrite(n.TopLeft, variant, paint)
+			n.BottomLeft = rewrite(n.BottomLeft, variant, paint)
+			n.TopRight = rewrite(n.TopRight, variant, paint)
+			n.BottomRight = rewrite(n.BottomRight, variant, paint)
 		case *ir.Fenced:
 			// Delimiters are glyphs; only the body contains text runs.
 			for i := range n.Body {
-				n.Body[i] = child(n.Body[i])
+				n.Body[i] = rewrite(n.Body[i], variant, paint)
 			}
 		case *ir.Accent:
-			n.Body = child(n.Body)
+			n.Body = rewrite(n.Body, variant, paint)
 		case *ir.Line:
-			n.Body = child(n.Body)
+			n.Body = rewrite(n.Body, variant, paint)
 		case *ir.Cancel:
-			n.Body = child(n.Body)
+			n.Body = rewrite(n.Body, variant, paint)
 		case *ir.Style:
-			n.Body = child(n.Body)
+			n.Body = rewrite(n.Body, variant, paint)
 		case *ir.Overlay:
-			n.Body = child(n.Body)
+			n.Body = rewrite(n.Body, variant, paint)
 		case *ir.Raise:
-			n.Body = child(n.Body)
+			n.Body = rewrite(n.Body, variant, paint)
 		case *ir.Color:
-			n.Body = child(n.Body)
+			n.Body = rewrite(n.Body, variant, paint)
 		case *ir.Box:
-			n.Body = child(n.Body)
+			n.Body = rewrite(n.Body, variant, paint)
 		case *ir.Phantom:
-			n.Body = child(n.Body)
+			n.Body = rewrite(n.Body, variant, paint)
 		case *ir.Table:
 			for i := range n.Rows {
 				for j := range n.Rows[i].Cells {
-					n.Rows[i].Cells[j] = child(n.Rows[i].Cells[j])
+					n.Rows[i].Cells[j] = rewrite(n.Rows[i].Cells[j], variant, paint)
 				}
 			}
 		case *ir.Multiline:
 			for i := range n.Rows {
 				for j := range n.Rows[i] {
-					n.Rows[i][j] = child(n.Rows[i][j])
+					n.Rows[i][j] = rewrite(n.Rows[i][j], variant, paint)
 				}
 			}
 		}

@@ -4,6 +4,7 @@ import (
 	"slices"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/caelyreth/untie/display"
 
@@ -21,7 +22,7 @@ func speak(m locales.Messages, d *display.AltDescription) string {
 		if tag.Suppressed || tag.Body == nil || tag.Line != display.FormulaTagLine {
 			continue
 		}
-		out = join(out, m.Equation(s.node(*tag.Body)))
+		out = join2(out, m.Equation(s.node(*tag.Body)))
 	}
 	if strings.TrimSpace(out) == "" {
 		return m.Formula()
@@ -31,19 +32,39 @@ func speak(m locales.Messages, d *display.AltDescription) string {
 
 type speaker struct{ m locales.Messages }
 
-// join joins words with a space, leaving out empty ones.
-func join(words ...string) string {
-	var b strings.Builder
-	for _, w := range words {
-		if w = strings.TrimSpace(w); w == "" {
-			continue
-		}
-		if b.Len() > 0 {
-			b.WriteByte(' ')
-		}
-		b.WriteString(w)
+// join2 joins two words with a space, leaving out empty ones.
+func join2(a, b string) string {
+	a, b = strings.TrimSpace(a), strings.TrimSpace(b)
+	switch {
+	case a == "":
+		return b
+	case b == "":
+		return a
+	default:
+		return a + " " + b
 	}
-	return b.String()
+}
+
+// join3 joins three words with a space, leaving out empty ones.
+func join3(a, b, c string) string {
+	a, b, c = strings.TrimSpace(a), strings.TrimSpace(b), strings.TrimSpace(c)
+	var buf strings.Builder
+	if a != "" {
+		buf.WriteString(a)
+	}
+	if b != "" {
+		if buf.Len() > 0 {
+			buf.WriteByte(' ')
+		}
+		buf.WriteString(b)
+	}
+	if c != "" {
+		if buf.Len() > 0 {
+			buf.WriteByte(' ')
+		}
+		buf.WriteString(c)
+	}
+	return buf.String()
 }
 
 // part returns n's child in role and whether it has one.
@@ -83,17 +104,25 @@ func (s speaker) node(n display.AltNode) string {
 	}
 	switch n.Kind {
 	case display.AltKindRow:
-		words := make([]string, 0, len(n.Parts))
+		var b strings.Builder
 		for i := 0; i < len(n.Parts); i++ {
+			var w string
 			if number := numberAt(n.Parts, i); number != "" {
 				// A number's digits read as the number, as 16.7.
-				words = append(words, number)
-				i += len([]rune(number)) - 1
+				w = number
+				i += len(number) - 1
+			} else {
+				w = strings.TrimSpace(s.node(n.Parts[i].Node))
+			}
+			if w == "" {
 				continue
 			}
-			words = append(words, s.node(n.Parts[i].Node))
+			if b.Len() > 0 {
+				b.WriteByte(' ')
+			}
+			b.WriteString(w)
 		}
-		return join(words...)
+		return b.String()
 	case display.AltKindGlyph, display.AltKindSizedDelimiter:
 		if n.Text == "." && n.Kind == display.AltKindSizedDelimiter {
 			return ""
@@ -115,27 +144,32 @@ func (s speaker) node(n display.AltNode) string {
 	case display.AltKindRadical:
 		radicand := s.part(n, display.AltPartRadicand)
 		index, ok := part(n, display.AltPartIndex)
-		switch {
-		case !ok || literal(index) == "" && s.node(index) == "" || literal(index) == "2":
+		if !ok {
 			return m.SquareRoot(radicand)
-		case literal(index) == "3":
+		}
+		lit := literal(index)
+		switch {
+		case lit == "" && s.node(index) == "" || lit == "2":
+			return m.SquareRoot(radicand)
+		case lit == "3":
 			return m.CubeRoot(radicand)
-		case literal(index) == "4":
+		case lit == "4":
 			return m.FourthRoot(radicand)
 		}
 		return m.Root(s.node(index), radicand)
 	case display.AltKindScripts:
 		return s.scripts(n)
 	case display.AltKindFenced:
-		return join(s.part(n, display.AltPartOpen), s.part(n, display.AltPartContent), s.part(n, display.AltPartClose))
+		return join3(s.part(n, display.AltPartOpen), s.part(n, display.AltPartContent), s.part(n, display.AltPartClose))
 	case display.AltKindAccent:
 		body := s.part(n, display.AltPartBody)
 		accent, _ := part(n, display.AltPartAccent)
-		name := accentName(m, literal(accent))
+		mark := literal(accent)
+		name := accentName(m, mark)
 		if name == "" {
-			name = m.AccentMark(literal(accent))
+			name = m.AccentMark(mark)
 		}
-		if n.Position == display.AltPositionBelow && !underMark(literal(accent)) {
+		if n.Position == display.AltPositionBelow && !underMark(mark) {
 			return m.AccentBelow(body, name)
 		}
 		return m.Accent(body, name)
@@ -192,39 +226,38 @@ func (s speaker) scripts(n display.AltNode) string {
 	m := s.m
 	base := s.part(n, display.AltPartBase)
 	top, hasTop := part(n, display.AltPartTop)
-	_, hasBottom := part(n, display.AltPartBottom)
-	topSpeech, bottomSpeech := s.part(n, display.AltPartTop), s.part(n, display.AltPartBottom)
+	bottom, hasBottom := part(n, display.AltPartBottom)
 	out := base
 	switch n.ScriptRole {
 	case display.AltScriptLimits:
 		switch {
 		case hasTop && hasBottom:
-			out = m.Limits(base, bottomSpeech, topSpeech)
+			out = m.Limits(base, s.node(bottom), s.node(top))
 		case hasBottom:
-			out = m.LowerLimit(base, bottomSpeech)
+			out = m.LowerLimit(base, s.node(bottom))
 		case hasTop:
-			out = m.UpperLimit(base, topSpeech)
+			out = m.UpperLimit(base, s.node(top))
 		}
 	case display.AltScriptOverlay:
 		switch {
 		case hasTop && hasBottom:
-			out = m.AboveAndBelow(base, topSpeech, bottomSpeech)
+			out = m.AboveAndBelow(base, s.node(top), s.node(bottom))
 		case hasTop:
-			out = m.Above(base, topSpeech)
+			out = m.Above(base, s.node(top))
 		case hasBottom:
-			out = m.Below(base, bottomSpeech)
+			out = m.Below(base, s.node(bottom))
 		}
 	case display.AltScriptBraceLabel:
 		if hasTop {
-			out = m.Labeled(base, topSpeech)
+			out = m.Labeled(base, s.node(top))
 		}
 		if hasBottom {
-			out = m.Labeled(out, bottomSpeech)
+			out = m.Labeled(out, s.node(bottom))
 		}
 	default:
 		// Scripts over and under an ordinary base are its superscript and subscript.
 		if hasBottom {
-			out = m.Subscript(out, bottomSpeech)
+			out = m.Subscript(out, s.node(bottom))
 		}
 		if hasTop {
 			out = s.power(out, top)
@@ -261,7 +294,7 @@ func (s speaker) rows(rows []display.AltRow, cells bool) string {
 	m := s.m
 	said := make([]string, len(rows))
 	for i, row := range rows {
-		var words []string
+		words := make([]string, 0, len(row.Items))
 		empty := 0
 		for _, item := range row.Items {
 			w := s.node(item)
@@ -292,9 +325,23 @@ func (s speaker) glyph(text string) string {
 	if text == "" {
 		return ""
 	}
+	// Fast path for single ASCII characters (letters, digits, common math operators).
+	if len(text) == 1 {
+		b := text[0]
+		if (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') {
+			return text
+		}
+		if f, ok := symbolNames[text]; ok {
+			return f(s.m)
+		}
+		return s.m.Symbol(text)
+	}
 	// A variation selector says nothing of its own.
-	if r := []rune(text); len(r) == 2 && r[1] >= '︀' && r[1] <= '️' {
-		text = string(r[0])
+	if _, n1 := utf8.DecodeRuneInString(text); n1 < len(text) {
+		r2, n2 := utf8.DecodeRuneInString(text[n1:])
+		if n1+n2 == len(text) && r2 >= '\ufe00' && r2 <= '\ufe0f' {
+			text = text[:n1]
+		}
 	}
 	if f, ok := symbolNames[text]; ok {
 		return f(s.m)
@@ -325,25 +372,30 @@ func (s speaker) variant(v display.AltVariant, letter string) string {
 	return letter
 }
 
+func isDigitPart(parts []display.AltPart, k int) bool {
+	if k >= len(parts) {
+		return false
+	}
+	n := parts[k].Node
+	return n.Kind == display.AltKindGlyph && len(n.Text) == 1 && n.Text[0] >= '0' && n.Text[0] <= '9' && n.Variant == ""
+}
+
 // numberAt returns the number whose digits, one a part, start at parts[i]: digits with at most one decimal point between them; "" when parts[i] is no digit.
 func numberAt(parts []display.AltPart, i int) string {
-	digit := func(k int) bool {
-		if k >= len(parts) {
-			return false
-		}
-		n := parts[k].Node
-		return n.Kind == display.AltKindGlyph && len(n.Text) == 1 && n.Text[0] >= '0' && n.Text[0] <= '9' && n.Variant == ""
-	}
-	if !digit(i) {
+	if !isDigitPart(parts, i) {
 		return ""
+	}
+	// Fast path for a single-digit number (avoids strings.Builder allocation).
+	if !isDigitPart(parts, i+1) && !(i+2 < len(parts) && parts[i+1].Node.Kind == display.AltKindGlyph && parts[i+1].Node.Text == "." && isDigitPart(parts, i+2)) {
+		return parts[i].Node.Text
 	}
 	var b strings.Builder
 	point := false
 	for k := i; k < len(parts); k++ {
 		switch {
-		case digit(k):
-			b.WriteString(parts[k].Node.Text)
-		case !point && parts[k].Node.Kind == display.AltKindGlyph && parts[k].Node.Text == "." && digit(k+1):
+		case isDigitPart(parts, k):
+			b.WriteByte(parts[k].Node.Text[0])
+		case !point && parts[k].Node.Kind == display.AltKindGlyph && parts[k].Node.Text == "." && isDigitPart(parts, k+1):
 			point = true
 			b.WriteByte('.')
 		default:
@@ -516,16 +568,34 @@ var symbolNames = map[string]func(locales.Messages) string{
 
 // operatorName says n by name if it is a named operator: one, as sin, or a row of them TeX writes in two words, as lim inf.
 func operatorName(m locales.Messages, n display.AltNode) (string, bool) {
-	var key strings.Builder
 	switch n.Kind {
 	case display.AltKindOperator:
-		key.WriteString(n.Text)
+		if f, ok := operatorNames[n.Text]; ok {
+			return f(m), true
+		}
+		// Untie writes some names with a thin space, as lim inf and arg max.
+		var buf [32]byte
+		out := buf[:0]
+		hasSpace := false
+		for _, r := range n.Text {
+			if unicode.IsSpace(r) {
+				hasSpace = true
+				continue
+			}
+			out = utf8.AppendRune(out, r)
+		}
+		if !hasSpace {
+			return "", false
+		}
+		if f, ok := operatorNames[string(out)]; ok {
+			return f(m), true
+		}
+		return "", false
 	case display.AltKindRow:
 		words := 0
 		for _, p := range n.Parts {
 			switch p.Node.Kind {
 			case display.AltKindOperator:
-				key.WriteString(p.Node.Text)
 				words++
 			case display.AltKindSpace:
 			default:
@@ -535,20 +605,25 @@ func operatorName(m locales.Messages, n display.AltNode) (string, bool) {
 		if words < 2 {
 			return "", false
 		}
+		var buf [32]byte
+		out := buf[:0]
+		for _, p := range n.Parts {
+			if p.Node.Kind != display.AltKindOperator {
+				continue
+			}
+			for _, r := range p.Node.Text {
+				if !unicode.IsSpace(r) {
+					out = utf8.AppendRune(out, r)
+				}
+			}
+		}
+		if f, ok := operatorNames[string(out)]; ok {
+			return f(m), true
+		}
+		return "", false
 	default:
 		return "", false
 	}
-	// Untie writes some names with a thin space, as lim inf and arg max.
-	f, ok := operatorNames[strings.Map(func(r rune) rune {
-		if unicode.IsSpace(r) {
-			return -1
-		}
-		return r
-	}, key.String())]
-	if !ok {
-		return "", false
-	}
-	return f(m), true
 }
 
 // operatorNames name the operators a formula says by name, as sin's sine, with the other spellings Untie knows of the same ones, as tg's tangent.
