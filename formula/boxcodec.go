@@ -136,6 +136,24 @@ func (r *binReader) str() string {
 	return s
 }
 
+func (r *binReader) strIntern(last *string) string {
+	n := int(r.u32())
+	if !r.need(n) {
+		return ""
+	}
+	raw := r.b[r.pos : r.pos+n]
+	r.pos += n
+	if n == 0 {
+		return ""
+	}
+	if len(*last) == n && string(raw) == *last {
+		return *last
+	}
+	s := string(raw)
+	*last = s
+	return s
+}
+
 func (r *binReader) point() geometry.Point {
 	return geometry.Point{X: r.f32(), Y: r.f32()}
 }
@@ -157,7 +175,11 @@ type layoutRequest struct {
 }
 
 func encodeLayoutRequest(req layoutRequest) []byte {
-	var w binWriter
+	size := 4 + len(req.source) + 2 + 13 + 4 + 3
+	for _, f := range req.style.Features {
+		size += 4 + len(f)
+	}
+	w := binWriter{b: make([]byte, 0, size)}
 	w.str(req.source)
 	w.u8(uint8(req.dialect))
 	w.u8(uint8(req.mode))
@@ -211,7 +233,14 @@ type systemTextRequest struct {
 }
 
 func encodeSystemTextRequest(req systemTextRequest) []byte {
-	var w binWriter
+	size := 4 + len(req.key.source) + 6 + 4 + len(req.language) + 8 + len(req.measured)*12
+	for _, m := range req.missing {
+		size += 16 + len(m.Text)
+		for _, f := range m.TriedFaces {
+			size += 4 + len(f)
+		}
+	}
+	w := binWriter{b: make([]byte, 0, size)}
 	w.str(req.key.source)
 	w.u8(uint8(req.key.dialect))
 	w.bool(req.key.display)
@@ -282,8 +311,41 @@ func encodeBox(box *untie.Box) []byte {
 	if box == nil {
 		return nil
 	}
-	var w binWriter
-	w.b = make([]byte, 0, 256+len(box.Items)*64+len(box.Paths)*128)
+	size := 24 + 24 + len(box.Hits)*37 + len(box.CaretStops)*24
+	for i := range box.Items {
+		it := &box.Items[i]
+		size += 64 + len(it.FontID)
+		if it.Paint.HasExplicit {
+			size += 4
+		}
+	}
+	for i := range box.Paths {
+		p := &box.Paths[i]
+		size += 20
+		for _, seg := range p.Segments {
+			switch seg.Op {
+			case geometry.SegMoveTo, geometry.SegLineTo:
+				size += 9
+			case geometry.SegQuadTo:
+				size += 17
+			case geometry.SegCubeTo:
+				size += 25
+			default:
+				size++
+			}
+		}
+	}
+	for i := range box.FontUsage.Faces {
+		size += 14 + len(box.FontUsage.Faces[i].FaceID)
+	}
+	for i := range box.FontUsage.Missing {
+		m := &box.FontUsage.Missing[i]
+		size += 16 + len(m.Text)
+		for _, f := range m.TriedFaces {
+			size += 4 + len(f)
+		}
+	}
+	w := binWriter{b: make([]byte, 0, size)}
 	w.f32(box.Width)
 	w.f32(box.Ascent)
 	w.f32(box.Descent)
@@ -391,6 +453,7 @@ func decodeBox(data []byte) (*untie.Box, error) {
 			return nil, r.err
 		}
 		box.Items = make([]display.Item, n)
+		var lastFontID string
 		for i := range box.Items {
 			it := &box.Items[i]
 			it.Kind = display.ItemKind(r.u8())
@@ -404,7 +467,7 @@ func decodeBox(data []byte) (*untie.Box, error) {
 			it.PathIndex = r.i32()
 			it.Rect = r.rect()
 			it.Snap = display.SnapAxis(r.u8())
-			it.FontID = r.str()
+			it.FontID = r.strIntern(&lastFontID)
 			it.Glyph = r.u16()
 			it.At = r.point()
 			it.Em = r.f32()
@@ -480,10 +543,11 @@ func decodeBox(data []byte) (*untie.Box, error) {
 			return nil, r.err
 		}
 		box.FontUsage.Faces = make([]display.FaceUse, n)
+		var lastFaceID string
 		for i := range box.FontUsage.Faces {
 			box.FontUsage.Faces[i] = display.FaceUse{
 				Source:   r.srcRange(),
-				FaceID:   r.str(),
+				FaceID:   r.strIntern(&lastFaceID),
 				Fallback: r.bool(),
 				Missing:  r.bool(),
 			}

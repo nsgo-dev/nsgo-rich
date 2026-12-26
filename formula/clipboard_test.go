@@ -277,3 +277,18 @@ func TestViewAttachmentUpdatesCopyItemWithSourceFunc(t *testing.T) {
 		t.Errorf("updated reps = %#v", reps)
 	}
 }
+
+func TestLayoutClipboardCachesItemAcrossFontUpgrade(t *testing.T) {
+	r := newRenderer(Fonts{Math: newCMMath})
+	key := layoutKey{source: `a^2+b^2=c^2`, dialect: TeX, display: true}
+	unloaded := r.parsed(key, false)
+	first := unloaded.clipboard()
+	if first == nil || len(first.Representations) != 3 {
+		t.Fatalf("unloaded clipboard = %+v", first)
+	}
+	loaded := r.parsed(key, true)
+	second := loaded.clipboard()
+	if second != first {
+		t.Fatalf("clipboard item was rebuilt after font-load upgrade")
+	}
+}

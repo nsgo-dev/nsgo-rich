@@ -11,7 +11,6 @@ import (
 	"github.com/caelyreth/untie"
 	"github.com/caelyreth/untie/display"
 	"github.com/caelyreth/untie/identity"
-	"github.com/caelyreth/untie/render"
 
 	"github.com/nsgo-dev/nsgo/core"
 )
@@ -129,6 +128,12 @@ func (key layoutKey) style() untie.Style {
 	return untie.Style{Size: referenceSize, MaxWidth: key.maxWidth, Align: untie.AlignCenter}
 }
 
+// cachedCopy lazily builds and caches a formula's ClipboardItem (including Presentation MathML) once per cached layout.
+type cachedCopy struct {
+	once sync.Once
+	item core.ClipboardItem
+}
+
 // layout is a formula laid out: its size in ems and its shapes, in ems from its top left corner, in runs of one paint.
 type layout struct {
 	key layoutKey
@@ -137,6 +142,8 @@ type layout struct {
 	// description is what assistive technology reads, nil when the formula has none.
 	description *display.AltDescription
 	runs        []paintRun
+	// copy caches the formula's clipboard representations across mounts and font-load upgrades.
+	copy *cachedCopy
 	// textExpr is retained only when a platform must supply missing text runs.
 	textExpr *untie.Expr
 	missing  []untie.MissingFallback
@@ -144,6 +151,20 @@ type layout struct {
 	failed bool
 	// drawn is set once runs and em are made, with the renderer's fonts.
 	drawn bool
+}
+
+func (l *layout) clipboard() *core.ClipboardItem {
+	if l == nil || l.key.source == "" {
+		return nil
+	}
+	if l.copy == nil {
+		item := ClipboardItem(l.key.source, l.key.dialect, l.key.display)
+		return &item
+	}
+	l.copy.once.Do(func() {
+		l.copy.item = ClipboardItem(l.key.source, l.key.dialect, l.key.display)
+	})
+	return &l.copy.item
 }
 
 // paintRun is a glyph path, a rule or one system text run, filled in one paint. Rules keep their snapping axis until drawing knows the final font size and display density.
@@ -189,13 +210,25 @@ func (r *Renderer) parsed(key layoutKey, draw bool) *layout {
 		}
 	}
 	// Made outside the lock: another goroutine may make the same, and the last stays.
+	var prevCopy *cachedCopy
+	if l != nil {
+		prevCopy = l.copy
+	}
 	l = r.make(key, draw)
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if el, ok := r.entries[key]; ok {
+		if prev := el.Value.(*layout); prev != nil && prev.copy != nil {
+			l.copy = prev.copy
+		} else if prevCopy != nil {
+			l.copy = prevCopy
+		}
 		el.Value = l
 		r.order.MoveToFront(el)
 	} else {
+		if prevCopy != nil {
+			l.copy = prevCopy
+		}
 		r.entries[key] = r.order.PushFront(l)
 		for r.order.Len() > cacheSize {
 			last := r.order.Back()
@@ -216,7 +249,7 @@ func (r *Renderer) make(key layoutKey, draw bool) *layout {
 		mode = untie.Display
 	}
 	expr := untie.Parse(key.source, dialect, mode, untie.ParseOptions{})
-	l := &layout{key: key, description: expr.Alt().Description}
+	l := &layout{key: key, description: expr.Alt().Description, copy: &cachedCopy{}}
 	if !draw {
 		return l
 	}
@@ -241,57 +274,85 @@ func (r *Renderer) make(key layoutKey, draw bool) *layout {
 
 // drawBox makes l's runs from box, keeping native text in the same order as Untie's shapes. A filled IR box in texts is only a positioning marker; it never reaches the canvas as a rectangle.
 func (l *layout) drawBox(box *untie.Box, texts map[identity.NodeID]systemRun) {
+	if box == nil {
+		l.failed = true
+		return
+	}
 	l.box = box
 	// The canvas holds the ink that reaches past the box (Box.Overflow) too: canvases clip on the web and Linux, so a narrower canvas would cut it.
 	b := box.Bounds()
-	l.em = core.EmBox{Width: b.Width / referenceSize, Ascent: -b.Y / referenceSize, Descent: (b.Height + b.Y) / referenceSize}
-	at := func(x, y float32) (float32, float32) { return (x - b.X) / referenceSize, (y - b.Y) / referenceSize }
-	var run *paintRun
-	path := func(c render.Command) error {
-		if c.Kind == render.CommandRule {
-			x, y := at(c.Rect.X, c.Rect.Y)
-			l.runs = append(l.runs, paintRun{paint: c.Paint,
-				rect: untie.Rect{X: x, Y: y, Width: c.Rect.Width / referenceSize, Height: c.Rect.Height / referenceSize}, snap: c.Snap})
-			run = nil
-			return nil
-		}
-		if run == nil || run.paint != c.Paint {
-			l.runs = append(l.runs, paintRun{paint: c.Paint, path: new(core.Path)})
-			run = &l.runs[len(l.runs)-1]
-		}
-		p := run.path
-		point := func(q untie.Point) (float32, float32) { return at(c.At.X+q.X*c.Em, c.At.Y+q.Y*c.Em) }
-		for _, s := range c.Path.Segments {
-			switch s.Op {
-			case untie.SegMoveTo:
-				p.MoveTo(point(s.Points[0]))
-			case untie.SegLineTo:
-				p.LineTo(point(s.Points[0]))
-			case untie.SegQuadTo:
-				cx, cy := point(s.Points[0])
-				x, y := point(s.Points[1])
-				p.QuadTo(cx, cy, x, y)
-			case untie.SegCubeTo:
-				x1, y1 := point(s.Points[0])
-				x2, y2 := point(s.Points[1])
-				x, y := point(s.Points[2])
-				p.CubicTo(x1, y1, x2, y2, x, y)
-			case untie.SegClose:
-				p.ClosePath()
-			}
-		}
-		return nil
+	bx, by := b.X, b.Y
+	const invRef = float32(1) / referenceSize
+	l.em = core.EmBox{Width: b.Width / referenceSize, Ascent: -by / referenceSize, Descent: (b.Height + by) / referenceSize}
+	if len(box.Items) == 0 {
+		return
 	}
-	for i, item := range box.Items {
-		if text, ok := texts[item.NodeID]; ok && item.Kind == display.ItemRule {
-			x, y := at(item.Rect.X, item.Rect.Y)
-			text.scale = item.Rect.Height / (text.metrics.Ascent + text.metrics.Descent)
-			text.x, text.y = x, y+text.metrics.Ascent*text.scale/referenceSize
-			l.runs = append(l.runs, paintRun{paint: item.Paint, text: &text})
+	hasTexts := len(texts) > 0
+	paths := box.Paths
+	l.runs = make([]paintRun, 0, 4)
+	var run *paintRun
+	for i := range box.Items {
+		item := &box.Items[i]
+		switch item.Kind {
+		case display.ItemGlyphPath:
+			if item.PathIndex < 0 || item.PathIndex >= len(paths) {
+				l.failed = true
+				return
+			}
+			if run == nil || run.paint != item.Paint {
+				l.runs = append(l.runs, paintRun{paint: item.Paint, path: new(core.Path)})
+				run = &l.runs[len(l.runs)-1]
+			}
+			p := run.path
+			ox := (item.At.X - bx) * invRef
+			oy := (item.At.Y - by) * invRef
+			s := item.Em * invRef
+			for _, seg := range paths[item.PathIndex].Segments {
+				switch seg.Op {
+				case untie.SegMoveTo:
+					p.MoveTo(ox+seg.Points[0].X*s, oy+seg.Points[0].Y*s)
+				case untie.SegLineTo:
+					p.LineTo(ox+seg.Points[0].X*s, oy+seg.Points[0].Y*s)
+				case untie.SegQuadTo:
+					p.QuadTo(
+						ox+seg.Points[0].X*s, oy+seg.Points[0].Y*s,
+						ox+seg.Points[1].X*s, oy+seg.Points[1].Y*s,
+					)
+				case untie.SegCubeTo:
+					p.CubicTo(
+						ox+seg.Points[0].X*s, oy+seg.Points[0].Y*s,
+						ox+seg.Points[1].X*s, oy+seg.Points[1].Y*s,
+						ox+seg.Points[2].X*s, oy+seg.Points[2].Y*s,
+					)
+				case untie.SegClose:
+					p.ClosePath()
+				}
+			}
+		case display.ItemRule:
+			if hasTexts {
+				if text, ok := texts[item.NodeID]; ok {
+					x, y := (item.Rect.X-bx)/referenceSize, (item.Rect.Y-by)/referenceSize
+					text.scale = item.Rect.Height / (text.metrics.Ascent + text.metrics.Descent)
+					text.x, text.y = x, y+text.metrics.Ascent*text.scale/referenceSize
+					l.runs = append(l.runs, paintRun{paint: item.Paint, text: &text})
+					run = nil
+					continue
+				}
+			}
+			l.runs = append(l.runs, paintRun{
+				paint: item.Paint,
+				rect: untie.Rect{
+					X:      (item.Rect.X - bx) / referenceSize,
+					Y:      (item.Rect.Y - by) / referenceSize,
+					Width:  item.Rect.Width / referenceSize,
+					Height: item.Rect.Height / referenceSize,
+				},
+				snap: item.Snap,
+			})
 			run = nil
+		case display.ItemGlyphRef:
 			continue
-		}
-		if err := render.Walk(&untie.Box{Items: box.Items[i : i+1], Paths: box.Paths}, path); err != nil {
+		default:
 			l.failed = true
 			return
 		}

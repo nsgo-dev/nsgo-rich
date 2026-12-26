@@ -41,7 +41,7 @@ func pictureSizes(cx *core.Scope, current func() *scene.Scene) func() map[string
 	return sizes.Get
 }
 
-func (p painter) icon(name string, box scene.Rect, s style.Resolved) {
+func (p *painter) icon(name string, box scene.Rect, s style.Resolved) {
 	svg := p.icons[name]
 	if svg == nil {
 		return
@@ -51,7 +51,7 @@ func (p painter) icon(name string, box scene.Rect, s style.Resolved) {
 }
 
 // picture draws between an item's outline and label, as limu's scene specifies.
-func (p painter) picture(it *scene.Item, s style.Resolved) {
+func (p *painter) picture(it *scene.Item, s style.Resolved) {
 	pic := it.Picture
 	if pic == nil || pic.Box.W <= 0 || pic.Box.H <= 0 {
 		return

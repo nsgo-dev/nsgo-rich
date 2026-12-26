@@ -67,10 +67,13 @@ type Theme struct {
 
 // look is the limu look a diagram paints with: the appearance's theme, with what t sets over it.
 func (t *Theme) look(dark bool) *style.Look {
-	th := defaultTheme(dark)
 	if t == nil {
-		return &style.Look{Theme: th}
+		if dark {
+			return &defaultDarkLook
+		}
+		return &defaultLightLook
 	}
+	th := defaultTheme(dark)
 	set := func(dst *style.Color, c core.Color) {
 		if c != 0 {
 			*dst = limuColor(c)
@@ -102,8 +105,16 @@ const defaultFontSize = 16
 
 // laidOut is a diagram laid out, or why it could not be.
 type laidOut struct {
-	scene *scene.Scene
-	err   error
+	scene    *scene.Scene
+	compiled *compiledScene
+	err      error
+}
+
+// parsedDiagram caches a parsed limu.Diagram so width, font-size and option
+// changes reuse the immutable model instead of re-parsing the Mermaid source.
+type parsedDiagram struct {
+	diagram *limu.Diagram
+	err     error
 }
 
 // layoutKey is what a diagram's layout depends on.
@@ -121,8 +132,31 @@ var layouts = struct {
 	m map[layoutKey]laidOut
 }{m: map[layoutKey]laidOut{}}
 
+var parsedDiagrams = struct {
+	sync.Mutex
+	m map[string]parsedDiagram
+}{m: map[string]parsedDiagram{}}
+
 // maxLayouts is how many layouts layouts keeps before it lets them all go.
 const maxLayouts = 256
+
+func parseSource(source string) (*limu.Diagram, error) {
+	parsedDiagrams.Lock()
+	p, ok := parsedDiagrams.m[source]
+	parsedDiagrams.Unlock()
+	if ok {
+		return p.diagram, p.err
+	}
+	d, err := limu.Parse(source, ldiagram.Options{})
+	p = parsedDiagram{diagram: d, err: err}
+	parsedDiagrams.Lock()
+	if len(parsedDiagrams.m) >= maxLayouts {
+		clear(parsedDiagrams.m)
+	}
+	parsedDiagrams.m[source] = p
+	parsedDiagrams.Unlock()
+	return d, err
+}
 
 // lay parses and lays out source at size within width, measuring labels with m and reserving room for the icons available; zero width leaves it unbounded.
 func (v View) lay(source string, size, width float64, m *measurer, icons map[string]*core.SVG, iconKey string) laidOut {
@@ -133,7 +167,7 @@ func (v View) lay(source string, size, width float64, m *measurer, icons map[str
 	if ok {
 		return l
 	}
-	d, err := limu.Parse(source, ldiagram.Options{})
+	d, err := parseSource(source)
 	if err == nil {
 		l.scene, err = d.Layout(&layout.Options{
 			Measurer: m, FontSize: size, MaxWidth: width,
@@ -143,6 +177,9 @@ func (v View) lay(source string, size, width float64, m *measurer, icons map[str
 		})
 	}
 	l.err = err
+	if err == nil && l.scene != nil {
+		l.compiled = &compiledScene{}
+	}
 	layouts.Lock()
 	if len(layouts.m) >= maxLayouts {
 		clear(layouts.m)
@@ -206,7 +243,13 @@ func (v View) Render(cx *core.Scope) core.Node {
 		return layoutAt(max(0, w))
 	}, equal)
 	images := pictureSizes(cx, func() *scene.Scene { return laid.Get().scene })
-	failed := core.NewMemo(cx, func() bool { return natural.Get().err != nil || laid.Get().err != nil })
+	hasViewport := func() bool { return viewport != nil && viewport() > 0 }
+	failed := core.NewMemo(cx, func() bool {
+		if laid.Get().err != nil {
+			return true
+		}
+		return !hasViewport() && natural.Get().err != nil
+	})
 	msgs := func() locales.Messages { return locales.For(cx) }
 	return core.Show{
 		When: failed.Get,
@@ -234,7 +277,7 @@ func (v View) Render(cx *core.Scope) core.Node {
 					// Keep the unbounded preferred width so widening a container can restore the original direction after a narrow layout.
 					sc := laid.Get().scene
 					most := core.Pct(100)
-					preferred := core.Points(natural.Get().scene.Width)
+					var preferred core.Points
 					if viewport != nil && viewport() > 0 {
 						// An attachment has an independent viewport signal, so its intrinsic width can follow the fitted scene. A scene limu cannot fit still has room to scroll.
 						preferred = core.Points(sc.Width)
@@ -244,6 +287,8 @@ func (v View) Render(cx *core.Scope) core.Node {
 								*length = core.Pt(length.Resolve(viewport()))
 							}
 						}
+					} else {
+						preferred = core.Points(natural.Get().scene.Width)
 					}
 					return core.Style{Width: core.Pt(preferred), MaxWidth: most,
 						Height: core.Pt(core.Points(sc.Height)), AlignSelf: core.AlignStart}.Merge(s)
@@ -284,7 +329,8 @@ func (v View) Render(cx *core.Scope) core.Node {
 						return label(msgs(), laid.Get().scene)
 					},
 					Draw: func(d *core.Drawing, sz core.Size) {
-						sc := laid.Get().scene
+						l := laid.Get()
+						sc := l.scene
 						if sc == nil || sc.Width <= 0 || sc.Height <= 0 {
 							return
 						}
@@ -295,7 +341,7 @@ func (v View) Render(cx *core.Scope) core.Node {
 						if v.ThemeFunc != nil {
 							theme = v.ThemeFunc()
 						}
-						paint(d, sc, theme, env.Dark(), m, icons, images())
+						paint(d, sc, l.compiled, theme, env.Dark(), m, icons, images())
 					},
 				}},
 			}
@@ -316,12 +362,9 @@ func label(msgs locales.Messages, sc *scene.Scene) string {
 	return msgs.Described(sc.Title, sc.Desc)
 }
 
-// defaultTheme is the appearance's theme, a new one each call for look to change: Pele's light theme, limu's Default, in light, and in dark its gray counterpart, the same family with the same hues lightened to read on a dark ground, as NSGo's own look is gray with a blue accent. limu's KohuDark is another family, tinted teal with a pink accent.
-func defaultTheme(dark bool) *style.Theme {
-	if !dark {
-		return style.Default()
-	}
-	return &style.Theme{
+var (
+	defaultLightTheme = *style.Default()
+	defaultDarkTheme  = style.Theme{
 		Bg:         style.Hex("#1f1f1f"),
 		Fg:         style.Hex("#ececec"),
 		Muted:      style.Hex("#a0a0a0"),
@@ -338,10 +381,25 @@ func defaultTheme(dark bool) *style.Theme {
 		Radius:      4,
 		StrokeWidth: 1,
 	}
+	defaultLightLook = style.Look{Theme: &defaultLightTheme}
+	defaultDarkLook  = style.Look{Theme: &defaultDarkTheme}
+)
+
+// defaultTheme is the appearance's theme, a new one each call for look to change: Pele's light theme, limu's Default, in light, and in dark its gray counterpart, the same family with the same hues lightened to read on a dark ground, as NSGo's own look is gray with a blue accent. limu's KohuDark is another family, tinted teal with a pink accent.
+func defaultTheme(dark bool) *style.Theme {
+	if !dark {
+		th := defaultLightTheme
+		return &th
+	}
+	th := defaultDarkTheme
+	return &th
 }
 
 // snapshotIcons keeps an app's map out of cached layouts. Only the available names affect label geometry; documents are drawn from this view, never retained by the layout cache.
 func snapshotIcons(in map[string]*core.SVG) (map[string]*core.SVG, string) {
+	if len(in) == 0 {
+		return nil, ""
+	}
 	out := make(map[string]*core.SVG, len(in))
 	names := make([]string, 0, len(in))
 	for name, svg := range in {
@@ -349,6 +407,9 @@ func snapshotIcons(in map[string]*core.SVG) (map[string]*core.SVG, string) {
 			out[name] = svg
 			names = append(names, name)
 		}
+	}
+	if len(out) == 0 {
+		return nil, ""
 	}
 	slices.Sort(names)
 	var key strings.Builder

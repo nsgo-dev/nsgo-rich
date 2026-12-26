@@ -36,16 +36,20 @@ func dialectMIME(dialect Dialect) string {
 	return MIMETeX
 }
 
-// MathML returns deterministic Presentation MathML for source in dialect and
-// display mode, produced through Untie's canonical IR and mathml.Marshal.
-func MathML(source string, dialect Dialect, display bool) (string, error) {
+func mathMLBytes(source string, dialect Dialect, display bool) ([]byte, error) {
 	d, mode := untieDialectMode(dialect, display)
 	expr := untie.Parse(source, d, mode, untie.ParseOptions{})
 	root, err := expr.RootSnapshot()
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	data, err := mathml.Marshal(context.Background(), root, mode, mathml.Options{})
+	return mathml.Marshal(context.Background(), root, mode, mathml.Options{})
+}
+
+// MathML returns deterministic Presentation MathML for source in dialect and
+// display mode, produced through Untie's canonical IR and mathml.Marshal.
+func MathML(source string, dialect Dialect, display bool) (string, error) {
+	data, err := mathMLBytes(source, dialect, display)
 	if err != nil {
 		return "", err
 	}
@@ -58,8 +62,8 @@ func MathML(source string, dialect Dialect, display bool) (string, error) {
 func ClipboardItem(source string, dialect Dialect, display bool) core.ClipboardItem {
 	reps := make([]core.ClipboardRepresentation, 0, 3)
 	reps = append(reps, core.ClipboardRepresentation{Type: "text/plain", Data: []byte(source)})
-	if ml, err := MathML(source, dialect, display); err == nil && ml != "" {
-		reps = append(reps, core.ClipboardRepresentation{Type: MIMEMathML, Data: []byte(ml)})
+	if ml, err := mathMLBytes(source, dialect, display); err == nil && len(ml) > 0 {
+		reps = append(reps, core.ClipboardRepresentation{Type: MIMEMathML, Data: ml})
 	}
 	reps = append(reps, core.ClipboardRepresentation{Type: dialectMIME(dialect), Data: []byte(source)})
 	return core.ClipboardItem{Representations: reps}
