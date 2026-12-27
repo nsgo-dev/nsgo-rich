@@ -35,16 +35,8 @@ func hits(it *scene.Item, p scene.Point, slop float64) bool {
 			if !near(part.Path.Bounds(), p, slop) {
 				continue
 			}
-			if hit, straight := straightPathNear(part.Path, p, slop); straight {
-				if hit {
-					return true
-				}
-				continue
-			}
-			for _, line := range part.Path.Flatten(0.5) {
-				if lineNear(line, p, slop) {
-					return true
-				}
+			if pathNear(part.Path, p, slop) {
+				return true
 			}
 		}
 		markerSlop := maxMarkerReach + slop
@@ -89,13 +81,12 @@ func hits(it *scene.Item, p scene.Point, slop float64) bool {
 	return false
 }
 
-// straightPathNear tests paths made solely of MoveTo, LineTo and Close without
-// allocating flattened polylines. It returns straight=false if any curve op is present.
-func straightPathNear(sp *scene.Path, p scene.Point, slop float64) (hit, straight bool) {
-	for _, op := range sp.Ops {
-		if op == scene.QuadTo || op == scene.CubeTo {
-			return false, false
-		}
+// pathNear tests whether p lies within slop of any segment or Bézier curve in
+// sp without allocating flattened polylines. Curves are pruned by their
+// control-point bounding box and subdivided recursively on the stack when near.
+func pathNear(sp *scene.Path, p scene.Point, slop float64) bool {
+	if !(slop >= 0) {
+		return false
 	}
 	var start, at scene.Point
 	hasStart := false
@@ -116,20 +107,100 @@ func straightPathNear(sp *scene.Path, p scene.Point, slop float64) (hit, straigh
 				hasStart = true
 			}
 			if segmentNear(at, next, p, slop) {
-				return true, true
+				return true
+			}
+			at = next
+		case scene.QuadTo:
+			c := scene.Point{X: args[arg], Y: args[arg+1]}
+			next := scene.Point{X: args[arg+2], Y: args[arg+3]}
+			arg += 4
+			if !hasStart {
+				start = at
+				hasStart = true
+			}
+			if quadNear(at, c, next, p, slop, 0) {
+				return true
+			}
+			at = next
+		case scene.CubeTo:
+			c1 := scene.Point{X: args[arg], Y: args[arg+1]}
+			c2 := scene.Point{X: args[arg+2], Y: args[arg+3]}
+			next := scene.Point{X: args[arg+4], Y: args[arg+5]}
+			arg += 6
+			if !hasStart {
+				start = at
+				hasStart = true
+			}
+			if cubeNear(at, c1, c2, next, p, slop, 0) {
+				return true
 			}
 			at = next
 		case scene.Close:
 			if hasStart && at != start {
 				if segmentNear(at, start, p, slop) {
-					return true, true
+					return true
 				}
 				at = start
 			}
 			hasStart = false
 		}
 	}
-	return false, true
+	return false
+}
+
+func midpoint(a, b scene.Point) scene.Point {
+	return scene.Point{X: (a.X + b.X) * 0.5, Y: (a.Y + b.Y) * 0.5}
+}
+
+func quadNear(p0, p1, p2, p scene.Point, slop float64, depth int) bool {
+	minX := min(p0.X, p1.X, p2.X)
+	maxX := max(p0.X, p1.X, p2.X)
+	if p.X < minX-slop || p.X > maxX+slop {
+		return false
+	}
+	minY := min(p0.Y, p1.Y, p2.Y)
+	maxY := max(p0.Y, p1.Y, p2.Y)
+	if p.Y < minY-slop || p.Y > maxY+slop {
+		return false
+	}
+	// Max deviation from chord p0..p2 is 0.25 * |p0 - 2*p1 + p2|; flatness <= 0.05 -> |...|^2 <= 0.04.
+	dx := p0.X - 2*p1.X + p2.X
+	dy := p0.Y - 2*p1.Y + p2.Y
+	if depth >= 10 || dx*dx+dy*dy <= 0.04 {
+		return segmentNear(p0, p2, p, slop)
+	}
+	m01 := midpoint(p0, p1)
+	m12 := midpoint(p1, p2)
+	m := midpoint(m01, m12)
+	return quadNear(p0, m01, m, p, slop, depth+1) || quadNear(m, m12, p2, p, slop, depth+1)
+}
+
+func cubeNear(p0, p1, p2, p3, p scene.Point, slop float64, depth int) bool {
+	minX := min(p0.X, p1.X, p2.X, p3.X)
+	maxX := max(p0.X, p1.X, p2.X, p3.X)
+	if p.X < minX-slop || p.X > maxX+slop {
+		return false
+	}
+	minY := min(p0.Y, p1.Y, p2.Y, p3.Y)
+	maxY := max(p0.Y, p1.Y, p2.Y, p3.Y)
+	if p.Y < minY-slop || p.Y > maxY+slop {
+		return false
+	}
+	// Classical cubic Bézier flatness bound: max deviation <= 0.25 * sqrt(max(ux^2, vx^2) + max(uy^2, vy^2)); flatness <= 0.05 -> <= 0.04.
+	ux := 3*p1.X - 2*p0.X - p3.X
+	uy := 3*p1.Y - 2*p0.Y - p3.Y
+	vx := 3*p2.X - p0.X - 2*p3.X
+	vy := 3*p2.Y - p0.Y - 2*p3.Y
+	if depth >= 10 || max(ux*ux, vx*vx)+max(uy*uy, vy*vy) <= 0.04 {
+		return segmentNear(p0, p3, p, slop)
+	}
+	m01 := midpoint(p0, p1)
+	m12 := midpoint(p1, p2)
+	m23 := midpoint(p2, p3)
+	m012 := midpoint(m01, m12)
+	m123 := midpoint(m12, m23)
+	m := midpoint(m012, m123)
+	return cubeNear(p0, m01, m012, m, p, slop, depth+1) || cubeNear(m, m123, m23, p3, p, slop, depth+1)
 }
 
 func linesOnly(it *scene.Item) bool {
@@ -143,7 +214,7 @@ func linesOnly(it *scene.Item) bool {
 
 func labelHolds(it *scene.Item, p scene.Point) bool {
 	label := it.Label
-	if label == nil || label.Empty() {
+	if label == nil || len(label.Lines) == 0 {
 		return false
 	}
 	if it.Rotate != 0 {
@@ -158,20 +229,15 @@ func labelHolds(it *scene.Item, p scene.Point) bool {
 	case scene.End:
 		x = it.At.X - label.Width
 	}
-	return scene.Rect{X: x, Y: it.At.Y - label.Height/2, W: label.Width, H: label.Height}.Contains(p)
+	r := scene.Rect{X: x, Y: it.At.Y - label.Height/2, W: label.Width, H: label.Height}
+	if !r.Contains(p) {
+		return false
+	}
+	return !label.Empty()
 }
 
 func near(b scene.Rect, p scene.Point, slop float64) bool {
 	return p.X >= b.X-slop && p.X <= b.X+b.W+slop && p.Y >= b.Y-slop && p.Y <= b.Y+b.H+slop
-}
-
-func lineNear(line scene.Polyline, p scene.Point, slop float64) bool {
-	for i := 1; i < len(line.Points); i++ {
-		if segmentNear(line.Points[i-1], line.Points[i], p, slop) {
-			return true
-		}
-	}
-	return line.Closed && len(line.Points) > 1 && segmentNear(line.Points[len(line.Points)-1], line.Points[0], p, slop)
 }
 
 func segmentNear(a, b, p scene.Point, slop float64) bool {

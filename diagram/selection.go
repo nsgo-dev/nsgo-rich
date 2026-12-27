@@ -66,25 +66,39 @@ func buildSelectableScene(sc *scene.Scene) selectableScene {
 	if sc == nil || len(sc.Items) == 0 {
 		return selectableScene{}
 	}
+	labelCount, linkCount := 0, 0
+	for i := range sc.Items {
+		it := &sc.Items[i]
+		if it.Link != "" && it.Kind != scene.Edge && it.Box.W > 0 && it.Box.H > 0 {
+			linkCount++
+		}
+		if it.Label != nil && len(it.Label.Lines) > 0 {
+			labelCount++
+		}
+	}
 	var out selectableScene
+	if linkCount > 0 {
+		out.links = make([]linkedBox, 0, linkCount)
+	}
+	if labelCount > 0 {
+		out.labels = make([]selectableLabel, 0, labelCount)
+	}
 	for i := range sc.Items {
 		it := &sc.Items[i]
 		if it.Link != "" && it.Kind != scene.Edge && it.Box.W > 0 && it.Box.H > 0 {
 			out.links = append(out.links, linkedBox{box: it.Box, link: it.Link})
 		}
 		l := it.Label
-		if l == nil || l.Empty() {
+		if l == nil || len(l.Lines) == 0 {
 			continue
 		}
-		var plainBuf strings.Builder
-		var spans []selectableSpan
-		hasText := false
+		textSpans := 0
+		totalBytes := 0
 		styled := false
+		var firstText string
+		prevHasText := false
 		for li, line := range l.Lines {
-			if li > 0 && len(spans) > 0 {
-				spans = append(spans, selectableSpan{text: "\n", size: l.Size})
-				plainBuf.WriteByte('\n')
-			}
+			lineHasText := false
 			pendingIconPad := 0.0
 			for _, sp := range line {
 				if sp.Icon != "" {
@@ -94,25 +108,25 @@ func buildSelectableScene(sc *scene.Scene) selectableScene {
 				if sp.Text == "" {
 					continue
 				}
-				hasText = true
-				size := l.Size
-				if sp.Face&(text.Sub|text.Sup) != 0 {
-					size /= 1.2
+				if textSpans == 0 {
+					firstText = sp.Text
 				}
+				if li > 0 && prevHasText && !lineHasText {
+					totalBytes++
+				}
+				textSpans++
+				totalBytes += len(sp.Text)
+				lineHasText = true
 				if sp.Face != 0 || pendingIconPad > 0 {
 					styled = true
 				}
-				spans = append(spans, selectableSpan{
-					text:    sp.Text,
-					size:    size,
-					face:    sp.Face,
-					padLeft: pendingIconPad,
-				})
-				plainBuf.WriteString(sp.Text)
 				pendingIconPad = 0
 			}
+			if lineHasText {
+				prevHasText = true
+			}
 		}
-		if !hasText {
+		if textSpans == 0 {
 			continue
 		}
 
@@ -158,9 +172,55 @@ func buildSelectableScene(sc *scene.Scene) selectableScene {
 			sortCenterY: lb.Y + lb.H/2,
 			index:       i,
 		}
-		if !styled && it.Link == "" {
-			lbl.plain = plainBuf.String()
+		if !styled {
+			if textSpans == 1 && len(l.Lines) == 1 {
+				lbl.plain = firstText
+			} else {
+				var plainBuf strings.Builder
+				plainBuf.Grow(totalBytes)
+				wrote := false
+				for li, line := range l.Lines {
+					if li > 0 && wrote {
+						plainBuf.WriteByte('\n')
+					}
+					for _, sp := range line {
+						if sp.Icon != "" || sp.Text == "" {
+							continue
+						}
+						plainBuf.WriteString(sp.Text)
+						wrote = true
+					}
+				}
+				lbl.plain = plainBuf.String()
+			}
 		} else {
+			spans := make([]selectableSpan, 0, textSpans+max(len(l.Lines)-1, 0))
+			for li, line := range l.Lines {
+				if li > 0 && len(spans) > 0 {
+					spans = append(spans, selectableSpan{text: "\n", size: l.Size})
+				}
+				pendingIconPad := 0.0
+				for _, sp := range line {
+					if sp.Icon != "" {
+						pendingIconPad += sp.Width
+						continue
+					}
+					if sp.Text == "" {
+						continue
+					}
+					size := l.Size
+					if sp.Face&(text.Sub|text.Sup) != 0 {
+						size /= 1.2
+					}
+					spans = append(spans, selectableSpan{
+						text:    sp.Text,
+						size:    size,
+						face:    sp.Face,
+						padLeft: pendingIconPad,
+					})
+					pendingIconPad = 0
+				}
+			}
 			lbl.spans = spans
 		}
 		out.labels = append(out.labels, lbl)
@@ -222,7 +282,7 @@ func sortSelectableLabels(labels []selectableLabel) {
 	sortRow(labels[rowStart:])
 }
 
-func (lbl *selectableLabel) node(cx *core.Scope, selColor func() core.Color, openLinks bool) core.Node {
+func (lbl *selectableLabel) node(cx *core.Scope, selStyle func() core.Style, openLinks bool) core.Node {
 	cursor := core.CursorText
 	link := ""
 	if openLinks && lbl.link != "" {
@@ -247,11 +307,8 @@ func (lbl *selectableLabel) node(cx *core.Scope, selColor func() core.Color, ope
 	t := core.Text{
 		Selectable:    core.SelectableOn,
 		NoFontScaling: true,
-		StyleFunc: func() core.Style {
-			s := baseStyle
-			s.SelectionColor = selColor()
-			return s
-		},
+		Style:         baseStyle,
+		StyleFunc:     selStyle,
 	}
 	if lbl.spans == nil && link == "" {
 		t.Content = lbl.plain
@@ -309,6 +366,9 @@ func (v View) selectableOverlay(cx *core.Scope, laid *core.Memo[laidOut], canvas
 		}
 		return color(theme.look(dark()).Theme.Accent, defaultSelectionAlpha)
 	}).Get
+	selStyle := func() core.Style {
+		return core.Style{SelectionColor: selColor()}
+	}
 
 	return core.View{
 		ImportantForAccessibility: core.ImportantNoHideDescendants,
@@ -372,7 +432,7 @@ func (v View) selectableOverlay(cx *core.Scope, laid *core.Memo[laidOut], canvas
 				}
 			}
 			for i := range sel.labels {
-				children = append(children, sel.labels[i].node(cx, selColor, !v.NoLinks))
+				children = append(children, sel.labels[i].node(cx, selStyle, !v.NoLinks))
 			}
 			return core.Group(children)
 		})},

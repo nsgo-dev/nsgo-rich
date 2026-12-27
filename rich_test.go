@@ -17,9 +17,9 @@ func TestMain(m *testing.M) { nsgotest.Main(m) }
 
 func drawnText(v *nsgotest.View) []string {
 	var texts []string
-	for _, op := range v.Ops {
-		if op.Kind == core.DrawFillText {
-			texts = append(texts, op.Text)
+	for i := range v.Ops {
+		if v.Ops[i].Kind == core.DrawFillText {
+			texts = append(texts, v.Drawing.OpText(&v.Ops[i]))
 		}
 	}
 	return texts

@@ -111,9 +111,11 @@ const defaultFontSize = 16
 
 // laidOut is a diagram laid out, or why it could not be.
 type laidOut struct {
-	scene    *scene.Scene
-	compiled *compiledScene
-	err      error
+	scene        *scene.Scene
+	compiled     *compiledScene
+	hasLinks     bool
+	hasFitImages bool
+	err          error
 }
 
 // parsedDiagram caches a parsed limu.Diagram so width, font-size and option
@@ -185,6 +187,18 @@ func (v View) lay(source string, size, width float64, m *measurer, icons map[str
 	l.err = err
 	if err == nil && l.scene != nil {
 		l.compiled = &compiledScene{}
+		for i := range l.scene.Items {
+			it := &l.scene.Items[i]
+			if it.Link != "" {
+				l.hasLinks = true
+			}
+			if pic := it.Picture; pic != nil && pic.Image != "" && pic.Fit {
+				l.hasFitImages = true
+			}
+			if l.hasLinks && l.hasFitImages {
+				break
+			}
+		}
 	}
 	layouts.Lock()
 	if len(layouts.m) >= maxLayouts {
@@ -248,7 +262,7 @@ func (v View) Render(cx *core.Scope) core.Node {
 		}
 		return layoutAt(max(0, w))
 	}, equal)
-	images := pictureSizes(cx, func() *scene.Scene { return laid.Get().scene })
+	images := pictureSizes(cx, laid.Get)
 	hasViewport := func() bool { return viewport != nil && viewport() > 0 }
 	failed := core.NewMemo(cx, func() bool {
 		if laid.Get().err != nil {
@@ -316,7 +330,7 @@ func (v View) Render(cx *core.Scope) core.Node {
 				canvas.TestID = v.TestID
 				// Without links a press belongs to the view around the diagram, such as a button that opens it large.
 				canvas.StyleFunc = func() core.Style {
-					if sc := laid.Get().scene; sc == nil || !slices.ContainsFunc(sc.Items, func(it scene.Item) bool { return it.Link != "" }) {
+					if !laid.Get().hasLinks {
 						return core.Style{PointerEvents: core.PointerEventsNone}
 					}
 					return core.Style{}

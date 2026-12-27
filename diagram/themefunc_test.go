@@ -31,7 +31,7 @@ func TestCustomThemeRadiusOverridesCompiledDefault(t *testing.T) {
 		var out []float32
 		for _, op := range app.Find("id:" + id).Ops {
 			if op.Kind == core.DrawRoundRect {
-				out = append(out, op.R)
+				out = append(out, op.R())
 			}
 		}
 		return out

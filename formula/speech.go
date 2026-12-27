@@ -17,12 +17,13 @@ func speak(m locales.Messages, d *display.AltDescription) string {
 		return m.Formula()
 	}
 	s := speaker{m}
-	out := s.node(d.Root)
-	for _, tag := range d.Tags {
+	out := s.node(&d.Root)
+	for i := range d.Tags {
+		tag := &d.Tags[i]
 		if tag.Suppressed || tag.Body == nil || tag.Line != display.FormulaTagLine {
 			continue
 		}
-		out = join2(out, m.Equation(s.node(*tag.Body)))
+		out = join2(out, m.Equation(s.node(tag.Body)))
 	}
 	if strings.TrimSpace(out) == "" {
 		return m.Formula()
@@ -48,47 +49,43 @@ func join2(a, b string) string {
 // join3 joins three words with a space, leaving out empty ones.
 func join3(a, b, c string) string {
 	a, b, c = strings.TrimSpace(a), strings.TrimSpace(b), strings.TrimSpace(c)
-	var buf strings.Builder
-	if a != "" {
-		buf.WriteString(a)
-	}
-	if b != "" {
-		if buf.Len() > 0 {
-			buf.WriteByte(' ')
+	switch {
+	case a == "":
+		return join2(b, c)
+	case b == "":
+		if c == "" {
+			return a
 		}
-		buf.WriteString(b)
+		return a + " " + c
+	case c == "":
+		return a + " " + b
+	default:
+		return a + " " + b + " " + c
 	}
-	if c != "" {
-		if buf.Len() > 0 {
-			buf.WriteByte(' ')
-		}
-		buf.WriteString(c)
-	}
-	return buf.String()
 }
 
-// part returns n's child in role and whether it has one.
-func part(n display.AltNode, role display.AltPartRole) (display.AltNode, bool) {
-	for _, p := range n.Parts {
-		if p.Role == role {
-			return p.Node, true
+// part returns n's child in role, or nil when absent.
+func part(n *display.AltNode, role display.AltPartRole) *display.AltNode {
+	for i := range n.Parts {
+		if n.Parts[i].Role == role {
+			return &n.Parts[i].Node
 		}
 	}
-	return display.AltNode{}, false
+	return nil
 }
 
 // partSpeech says n's child in role, or "" without one.
-func (s speaker) part(n display.AltNode, role display.AltPartRole) string {
-	if c, ok := part(n, role); ok {
+func (s speaker) part(n *display.AltNode, role display.AltPartRole) string {
+	if c := part(n, role); c != nil {
 		return s.node(c)
 	}
 	return ""
 }
 
 // literal returns the text of a node that is one character or word as written, as an exponent's 2.
-func literal(n display.AltNode) string {
+func literal(n *display.AltNode) string {
 	for n.Kind == display.AltKindRow && len(n.Parts) == 1 {
-		n = n.Parts[0].Node
+		n = &n.Parts[0].Node
 	}
 	switch n.Kind {
 	case display.AltKindGlyph, display.AltKindText, display.AltKindOperator:
@@ -97,13 +94,20 @@ func literal(n display.AltNode) string {
 	return ""
 }
 
-func (s speaker) node(n display.AltNode) string {
+func (s speaker) node(n *display.AltNode) string {
 	m := s.m
 	if name, ok := operatorName(m, n); ok {
 		return name
 	}
 	switch n.Kind {
 	case display.AltKindRow:
+		if len(n.Parts) == 0 {
+			return ""
+		}
+		if len(n.Parts) == 1 {
+			return strings.TrimSpace(s.node(&n.Parts[0].Node))
+		}
+		var first string
 		var b strings.Builder
 		for i := 0; i < len(n.Parts); i++ {
 			var w string
@@ -112,17 +116,26 @@ func (s speaker) node(n display.AltNode) string {
 				w = number
 				i += len(number) - 1
 			} else {
-				w = strings.TrimSpace(s.node(n.Parts[i].Node))
+				w = strings.TrimSpace(s.node(&n.Parts[i].Node))
 			}
 			if w == "" {
 				continue
 			}
-			if b.Len() > 0 {
-				b.WriteByte(' ')
+			if first == "" {
+				first = w
+				continue
 			}
+			if b.Len() == 0 {
+				b.Grow(len(first) + len(w) + 16)
+				b.WriteString(first)
+			}
+			b.WriteByte(' ')
 			b.WriteString(w)
 		}
-		return b.String()
+		if b.Len() > 0 {
+			return b.String()
+		}
+		return first
 	case display.AltKindGlyph, display.AltKindSizedDelimiter:
 		if n.Text == "." && n.Kind == display.AltKindSizedDelimiter {
 			return ""
@@ -133,7 +146,26 @@ func (s speaker) node(n display.AltNode) string {
 	case display.AltKindOperator:
 		return s.glyph(n.Text)
 	case display.AltKindFraction:
-		num, den := s.part(n, display.AltPartNumerator), s.part(n, display.AltPartDenominator)
+		var numNode, denNode *display.AltNode
+		for i := range n.Parts {
+			switch n.Parts[i].Role {
+			case display.AltPartNumerator:
+				if numNode == nil {
+					numNode = &n.Parts[i].Node
+				}
+			case display.AltPartDenominator:
+				if denNode == nil {
+					denNode = &n.Parts[i].Node
+				}
+			}
+		}
+		var num, den string
+		if numNode != nil {
+			num = s.node(numNode)
+		}
+		if denNode != nil {
+			den = s.node(denNode)
+		}
 		switch {
 		case n.FractionRole == display.AltFractionBinomial:
 			return m.Binomial(num, den)
@@ -142,29 +174,77 @@ func (s speaker) node(n display.AltNode) string {
 		}
 		return m.Fraction(num, den)
 	case display.AltKindRadical:
-		radicand := s.part(n, display.AltPartRadicand)
-		index, ok := part(n, display.AltPartIndex)
-		if !ok {
+		var radNode, idxNode *display.AltNode
+		for i := range n.Parts {
+			switch n.Parts[i].Role {
+			case display.AltPartRadicand:
+				if radNode == nil {
+					radNode = &n.Parts[i].Node
+				}
+			case display.AltPartIndex:
+				if idxNode == nil {
+					idxNode = &n.Parts[i].Node
+				}
+			}
+		}
+		var radicand string
+		if radNode != nil {
+			radicand = s.node(radNode)
+		}
+		if idxNode == nil {
 			return m.SquareRoot(radicand)
 		}
-		lit := literal(index)
+		lit := literal(idxNode)
 		switch {
-		case lit == "" && s.node(index) == "" || lit == "2":
+		case lit == "2":
 			return m.SquareRoot(radicand)
 		case lit == "3":
 			return m.CubeRoot(radicand)
 		case lit == "4":
 			return m.FourthRoot(radicand)
 		}
-		return m.Root(s.node(index), radicand)
+		idxSpeech := s.node(idxNode)
+		if lit == "" && idxSpeech == "" {
+			return m.SquareRoot(radicand)
+		}
+		return m.Root(idxSpeech, radicand)
 	case display.AltKindScripts:
 		return s.scripts(n)
 	case display.AltKindFenced:
-		return join3(s.part(n, display.AltPartOpen), s.part(n, display.AltPartContent), s.part(n, display.AltPartClose))
+		var openNode, contentNode, closeNode *display.AltNode
+		for i := range n.Parts {
+			switch n.Parts[i].Role {
+			case display.AltPartOpen:
+				if openNode == nil {
+					openNode = &n.Parts[i].Node
+				}
+			case display.AltPartContent:
+				if contentNode == nil {
+					contentNode = &n.Parts[i].Node
+				}
+			case display.AltPartClose:
+				if closeNode == nil {
+					closeNode = &n.Parts[i].Node
+				}
+			}
+		}
+		var openS, contentS, closeS string
+		if openNode != nil {
+			openS = s.node(openNode)
+		}
+		if contentNode != nil {
+			contentS = s.node(contentNode)
+		}
+		if closeNode != nil {
+			closeS = s.node(closeNode)
+		}
+		return join3(openS, contentS, closeS)
 	case display.AltKindAccent:
 		body := s.part(n, display.AltPartBody)
-		accent, _ := part(n, display.AltPartAccent)
-		mark := literal(accent)
+		var mark string
+		if accent := part(n, display.AltPartAccent); accent != nil {
+			mark = literal(accent)
+		}
 		name := accentName(m, mark)
 		if name == "" {
 			name = m.AccentMark(mark)
@@ -222,64 +302,104 @@ func (s speaker) node(n display.AltNode) string {
 }
 
 // scripts says a base with scripts or limits.
-func (s speaker) scripts(n display.AltNode) string {
+func (s speaker) scripts(n *display.AltNode) string {
 	m := s.m
-	base := s.part(n, display.AltPartBase)
-	top, hasTop := part(n, display.AltPartTop)
-	bottom, hasBottom := part(n, display.AltPartBottom)
+	var baseNode, top, bottom, bottomLeft, topLeft, bottomRight, topRight *display.AltNode
+	for i := range n.Parts {
+		switch n.Parts[i].Role {
+		case display.AltPartBase:
+			if baseNode == nil {
+				baseNode = &n.Parts[i].Node
+			}
+		case display.AltPartTop:
+			if top == nil {
+				top = &n.Parts[i].Node
+			}
+		case display.AltPartBottom:
+			if bottom == nil {
+				bottom = &n.Parts[i].Node
+			}
+		case display.AltPartBottomLeft:
+			if bottomLeft == nil {
+				bottomLeft = &n.Parts[i].Node
+			}
+		case display.AltPartTopLeft:
+			if topLeft == nil {
+				topLeft = &n.Parts[i].Node
+			}
+		case display.AltPartBottomRight:
+			if bottomRight == nil {
+				bottomRight = &n.Parts[i].Node
+			}
+		case display.AltPartTopRight:
+			if topRight == nil {
+				topRight = &n.Parts[i].Node
+			}
+		}
+	}
+	var base string
+	if baseNode != nil {
+		base = s.node(baseNode)
+	}
 	out := base
 	switch n.ScriptRole {
 	case display.AltScriptLimits:
 		switch {
-		case hasTop && hasBottom:
+		case top != nil && bottom != nil:
 			out = m.Limits(base, s.node(bottom), s.node(top))
-		case hasBottom:
+		case bottom != nil:
 			out = m.LowerLimit(base, s.node(bottom))
-		case hasTop:
+		case top != nil:
 			out = m.UpperLimit(base, s.node(top))
 		}
 	case display.AltScriptOverlay:
 		switch {
-		case hasTop && hasBottom:
+		case top != nil && bottom != nil:
 			out = m.AboveAndBelow(base, s.node(top), s.node(bottom))
-		case hasTop:
+		case top != nil:
 			out = m.Above(base, s.node(top))
-		case hasBottom:
+		case bottom != nil:
 			out = m.Below(base, s.node(bottom))
 		}
 	case display.AltScriptBraceLabel:
-		if hasTop {
+		if top != nil {
 			out = m.Labeled(base, s.node(top))
 		}
-		if hasBottom {
+		if bottom != nil {
 			out = m.Labeled(out, s.node(bottom))
 		}
 	default:
 		// Scripts over and under an ordinary base are its superscript and subscript.
-		if hasBottom {
+		if bottom != nil {
 			out = m.Subscript(out, s.node(bottom))
 		}
-		if hasTop {
+		if top != nil {
 			out = s.power(out, top)
 		}
 	}
-	if left := s.part(n, display.AltPartBottomLeft); left != "" {
-		out = m.PreSubscript(out, left)
+	if bottomLeft != nil {
+		if left := s.node(bottomLeft); left != "" {
+			out = m.PreSubscript(out, left)
+		}
 	}
-	if left := s.part(n, display.AltPartTopLeft); left != "" {
-		out = m.PreSuperscript(out, left)
+	if topLeft != nil {
+		if left := s.node(topLeft); left != "" {
+			out = m.PreSuperscript(out, left)
+		}
 	}
-	if sub := s.part(n, display.AltPartBottomRight); sub != "" {
-		out = m.Subscript(out, sub)
+	if bottomRight != nil {
+		if sub := s.node(bottomRight); sub != "" {
+			out = m.Subscript(out, sub)
+		}
 	}
-	if sup, ok := part(n, display.AltPartTopRight); ok {
-		out = s.power(out, sup)
+	if topRight != nil {
+		out = s.power(out, topRight)
 	}
 	return out
 }
 
 // power says base raised to exponent.
-func (s speaker) power(base string, exponent display.AltNode) string {
+func (s speaker) power(base string, exponent *display.AltNode) string {
 	switch literal(exponent) {
 	case "2":
 		return s.m.Squared(base)
@@ -291,32 +411,48 @@ func (s speaker) power(base string, exponent display.AltNode) string {
 
 // rows says a table's or a multiline formula's rows, cells apart where cells.
 func (s speaker) rows(rows []display.AltRow, cells bool) string {
+	if len(rows) == 0 {
+		return ""
+	}
 	m := s.m
-	said := make([]string, len(rows))
-	for i, row := range rows {
-		words := make([]string, 0, len(row.Items))
+	sep := " "
+	if cells {
+		sep = m.CellSeparator()
+	}
+	rowSep := m.RowSeparator()
+	var out strings.Builder
+	var cellBuf strings.Builder
+	for i := range rows {
+		items := rows[i].Items
+		cellBuf.Reset()
 		empty := 0
-		for _, item := range row.Items {
-			w := s.node(item)
+		count := 0
+		for j := range items {
+			w := s.node(&items[j])
 			if w == "" && cells {
 				w = m.EmptyCell()
 				empty++
 			}
 			if w != "" {
-				words = append(words, w)
+				if count > 0 {
+					cellBuf.WriteString(sep)
+				}
+				cellBuf.WriteString(w)
+				count++
 			}
 		}
-		sep := " "
-		if cells {
-			sep = m.CellSeparator()
-		}
-		text := strings.Join(words, sep)
-		if text == "" || cells && empty == len(row.Items) {
+		var text string
+		if count == 0 || cells && empty == len(items) {
 			text = m.EmptyRow()
+		} else {
+			text = cellBuf.String()
 		}
-		said[i] = m.Row(i+1, text)
+		if i > 0 {
+			out.WriteString(rowSep)
+		}
+		out.WriteString(m.Row(i+1, text))
 	}
-	return strings.Join(said, m.RowSeparator())
+	return out.String()
 }
 
 // glyph says a character: by its name, as itself when it is letters and digits, else as a symbol.
@@ -376,7 +512,7 @@ func isDigitPart(parts []display.AltPart, k int) bool {
 	if k >= len(parts) {
 		return false
 	}
-	n := parts[k].Node
+	n := &parts[k].Node
 	return n.Kind == display.AltKindGlyph && len(n.Text) == 1 && n.Text[0] >= '0' && n.Text[0] <= '9' && n.Variant == ""
 }
 
@@ -405,7 +541,7 @@ func numberAt(parts []display.AltPart, i int) string {
 	return b.String()
 }
 
-func hasFlag(n display.AltNode, f display.AltFlag) bool {
+func hasFlag(n *display.AltNode, f display.AltFlag) bool {
 	return slices.Contains(n.Flags, f)
 }
 
@@ -567,7 +703,7 @@ var symbolNames = map[string]func(locales.Messages) string{
 }
 
 // operatorName says n by name if it is a named operator: one, as sin, or a row of them TeX writes in two words, as lim inf.
-func operatorName(m locales.Messages, n display.AltNode) (string, bool) {
+func operatorName(m locales.Messages, n *display.AltNode) (string, bool) {
 	switch n.Kind {
 	case display.AltKindOperator:
 		if f, ok := operatorNames[n.Text]; ok {
@@ -593,8 +729,8 @@ func operatorName(m locales.Messages, n display.AltNode) (string, bool) {
 		return "", false
 	case display.AltKindRow:
 		words := 0
-		for _, p := range n.Parts {
-			switch p.Node.Kind {
+		for i := range n.Parts {
+			switch n.Parts[i].Node.Kind {
 			case display.AltKindOperator:
 				words++
 			case display.AltKindSpace:
@@ -607,11 +743,12 @@ func operatorName(m locales.Messages, n display.AltNode) (string, bool) {
 		}
 		var buf [32]byte
 		out := buf[:0]
-		for _, p := range n.Parts {
-			if p.Node.Kind != display.AltKindOperator {
+		for i := range n.Parts {
+			p := &n.Parts[i].Node
+			if p.Kind != display.AltKindOperator {
 				continue
 			}
-			for _, r := range p.Node.Text {
+			for _, r := range p.Text {
 				if !unicode.IsSpace(r) {
 					out = utf8.AppendRune(out, r)
 				}

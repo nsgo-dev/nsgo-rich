@@ -155,15 +155,41 @@ func (r *binReader) strIntern(last *string) string {
 }
 
 func (r *binReader) point() geometry.Point {
-	return geometry.Point{X: r.f32(), Y: r.f32()}
+	if !r.need(8) {
+		return geometry.Point{}
+	}
+	b := r.b[r.pos : r.pos+8]
+	r.pos += 8
+	return geometry.Point{
+		X: math.Float32frombits(binary.LittleEndian.Uint32(b[0:4])),
+		Y: math.Float32frombits(binary.LittleEndian.Uint32(b[4:8])),
+	}
 }
 
 func (r *binReader) rect() geometry.Rect {
-	return geometry.Rect{X: r.f32(), Y: r.f32(), Width: r.f32(), Height: r.f32()}
+	if !r.need(16) {
+		return geometry.Rect{}
+	}
+	b := r.b[r.pos : r.pos+16]
+	r.pos += 16
+	return geometry.Rect{
+		X:      math.Float32frombits(binary.LittleEndian.Uint32(b[0:4])),
+		Y:      math.Float32frombits(binary.LittleEndian.Uint32(b[4:8])),
+		Width:  math.Float32frombits(binary.LittleEndian.Uint32(b[8:12])),
+		Height: math.Float32frombits(binary.LittleEndian.Uint32(b[12:16])),
+	}
 }
 
 func (r *binReader) srcRange() source.Range {
-	return source.Range{Start: r.i32(), End: r.i32()}
+	if !r.need(8) {
+		return source.Range{}
+	}
+	b := r.b[r.pos : r.pos+8]
+	r.pos += 8
+	return source.Range{
+		Start: int(int32(binary.LittleEndian.Uint32(b[0:4]))),
+		End:   int(int32(binary.LittleEndian.Uint32(b[4:8]))),
+	}
 }
 
 type layoutRequest struct {
@@ -314,16 +340,16 @@ func encodeBox(box *untie.Box) []byte {
 	size := 24 + 24 + len(box.Hits)*37 + len(box.CaretStops)*24
 	for i := range box.Items {
 		it := &box.Items[i]
-		size += 64 + len(it.FontID)
+		size += 66 + len(it.FontID)
 		if it.Paint.HasExplicit {
 			size += 4
 		}
 	}
 	for i := range box.Paths {
-		p := &box.Paths[i]
+		segs := box.Paths[i].Segments
 		size += 20
-		for _, seg := range p.Segments {
-			switch seg.Op {
+		for j := range segs {
+			switch segs[j].Op {
 			case geometry.SegMoveTo, geometry.SegLineTo:
 				size += 9
 			case geometry.SegQuadTo:
@@ -354,7 +380,8 @@ func encodeBox(box *untie.Box) []byte {
 	w.f32(box.Overflow)
 
 	w.u32(uint32(len(box.Items)))
-	for _, it := range box.Items {
+	for i := range box.Items {
+		it := &box.Items[i]
 		w.u8(uint8(it.Kind))
 		w.u8(uint8(it.Paint.Role))
 		w.bool(it.Paint.HasExplicit)
@@ -376,10 +403,13 @@ func encodeBox(box *untie.Box) []byte {
 	}
 
 	w.u32(uint32(len(box.Paths)))
-	for _, path := range box.Paths {
+	for i := range box.Paths {
+		path := &box.Paths[i]
 		w.rect(path.Bound)
-		w.u32(uint32(len(path.Segments)))
-		for _, seg := range path.Segments {
+		segs := path.Segments
+		w.u32(uint32(len(segs)))
+		for j := range segs {
+			seg := &segs[j]
 			w.u8(uint8(seg.Op))
 			switch seg.Op {
 			case geometry.SegMoveTo, geometry.SegLineTo:
@@ -396,7 +426,8 @@ func encodeBox(box *untie.Box) []byte {
 	}
 
 	w.u32(uint32(len(box.Hits)))
-	for _, hit := range box.Hits {
+	for i := range box.Hits {
+		hit := &box.Hits[i]
 		w.srcRange(hit.Source)
 		w.rect(hit.Area)
 		w.i32(hit.Depth)
@@ -405,7 +436,8 @@ func encodeBox(box *untie.Box) []byte {
 	}
 
 	w.u32(uint32(len(box.CaretStops)))
-	for _, c := range box.CaretStops {
+	for i := range box.CaretStops {
+		c := &box.CaretStops[i]
 		w.i32(c.Source)
 		w.f32(c.X)
 		w.f32(c.Top)
@@ -414,7 +446,8 @@ func encodeBox(box *untie.Box) []byte {
 	}
 
 	w.u32(uint32(len(box.FontUsage.Faces)))
-	for _, f := range box.FontUsage.Faces {
+	for i := range box.FontUsage.Faces {
+		f := &box.FontUsage.Faces[i]
 		w.srcRange(f.Source)
 		w.str(f.FaceID)
 		w.bool(f.Fallback)
@@ -422,7 +455,8 @@ func encodeBox(box *untie.Box) []byte {
 	}
 
 	w.u32(uint32(len(box.FontUsage.Missing)))
-	for _, m := range box.FontUsage.Missing {
+	for i := range box.FontUsage.Missing {
+		m := &box.FontUsage.Missing[i]
 		w.srcRange(m.Source)
 		w.str(m.Text)
 		w.u32(uint32(len(m.TriedFaces)))
@@ -479,13 +513,24 @@ func decodeBox(data []byte) (*untie.Box, error) {
 			return nil, r.err
 		}
 		box.Paths = make([]display.PathTemplate, n)
+		var segSlab []geometry.Segment
 		for i := range box.Paths {
 			box.Paths[i].Bound = r.rect()
 			if k := int(r.u32()); k > 0 {
 				if !r.need(k) {
 					return nil, r.err
 				}
-				segs := make([]geometry.Segment, k)
+				var segs []geometry.Segment
+				if n == 1 {
+					segs = make([]geometry.Segment, k)
+				} else {
+					if len(segSlab) < k {
+						chunk := max(k, min((n-i)*24, 512))
+						segSlab = make([]geometry.Segment, chunk)
+					}
+					segs = segSlab[:k:k]
+					segSlab = segSlab[k:]
+				}
 				for j := range segs {
 					op := geometry.SegOp(r.u8())
 					segs[j].Op = op
@@ -493,12 +538,35 @@ func decodeBox(data []byte) (*untie.Box, error) {
 					case geometry.SegMoveTo, geometry.SegLineTo:
 						segs[j].Points[0] = r.point()
 					case geometry.SegQuadTo:
-						segs[j].Points[0] = r.point()
-						segs[j].Points[1] = r.point()
+						if r.need(16) {
+							b := r.b[r.pos : r.pos+16]
+							r.pos += 16
+							segs[j].Points[0] = geometry.Point{
+								X: math.Float32frombits(binary.LittleEndian.Uint32(b[0:4])),
+								Y: math.Float32frombits(binary.LittleEndian.Uint32(b[4:8])),
+							}
+							segs[j].Points[1] = geometry.Point{
+								X: math.Float32frombits(binary.LittleEndian.Uint32(b[8:12])),
+								Y: math.Float32frombits(binary.LittleEndian.Uint32(b[12:16])),
+							}
+						}
 					case geometry.SegCubeTo:
-						segs[j].Points[0] = r.point()
-						segs[j].Points[1] = r.point()
-						segs[j].Points[2] = r.point()
+						if r.need(24) {
+							b := r.b[r.pos : r.pos+24]
+							r.pos += 24
+							segs[j].Points[0] = geometry.Point{
+								X: math.Float32frombits(binary.LittleEndian.Uint32(b[0:4])),
+								Y: math.Float32frombits(binary.LittleEndian.Uint32(b[4:8])),
+							}
+							segs[j].Points[1] = geometry.Point{
+								X: math.Float32frombits(binary.LittleEndian.Uint32(b[8:12])),
+								Y: math.Float32frombits(binary.LittleEndian.Uint32(b[12:16])),
+							}
+							segs[j].Points[2] = geometry.Point{
+								X: math.Float32frombits(binary.LittleEndian.Uint32(b[16:20])),
+								Y: math.Float32frombits(binary.LittleEndian.Uint32(b[20:24])),
+							}
+						}
 					}
 				}
 				box.Paths[i].Segments = segs
@@ -511,13 +579,24 @@ func decodeBox(data []byte) (*untie.Box, error) {
 			return nil, r.err
 		}
 		box.Hits = make([]display.Hit, n)
+		b := r.b[r.pos : r.pos+n*37]
+		r.pos += n * 37
 		for i := range box.Hits {
+			row := b[i*37 : i*37+37]
 			box.Hits[i] = display.Hit{
-				Source: r.srcRange(),
-				Area:   r.rect(),
-				Depth:  r.i32(),
-				Kind:   display.HitKind(r.u8()),
-				NodeID: identity.NodeID(r.u64()),
+				Source: source.Range{
+					Start: int(int32(binary.LittleEndian.Uint32(row[0:4]))),
+					End:   int(int32(binary.LittleEndian.Uint32(row[4:8]))),
+				},
+				Area: geometry.Rect{
+					X:      math.Float32frombits(binary.LittleEndian.Uint32(row[8:12])),
+					Y:      math.Float32frombits(binary.LittleEndian.Uint32(row[12:16])),
+					Width:  math.Float32frombits(binary.LittleEndian.Uint32(row[16:20])),
+					Height: math.Float32frombits(binary.LittleEndian.Uint32(row[20:24])),
+				},
+				Depth:  int(int32(binary.LittleEndian.Uint32(row[24:28]))),
+				Kind:   display.HitKind(row[28]),
+				NodeID: identity.NodeID(binary.LittleEndian.Uint64(row[29:37])),
 			}
 		}
 	}
@@ -527,13 +606,16 @@ func decodeBox(data []byte) (*untie.Box, error) {
 			return nil, r.err
 		}
 		box.CaretStops = make([]display.CaretStop, n)
+		b := r.b[r.pos : r.pos+n*24]
+		r.pos += n * 24
 		for i := range box.CaretStops {
+			row := b[i*24 : i*24+24]
 			box.CaretStops[i] = display.CaretStop{
-				Source: r.i32(),
-				X:      r.f32(),
-				Top:    r.f32(),
-				Bottom: r.f32(),
-				NodeID: identity.NodeID(r.u64()),
+				Source: int(int32(binary.LittleEndian.Uint32(row[0:4]))),
+				X:      math.Float32frombits(binary.LittleEndian.Uint32(row[4:8])),
+				Top:    math.Float32frombits(binary.LittleEndian.Uint32(row[8:12])),
+				Bottom: math.Float32frombits(binary.LittleEndian.Uint32(row[12:16])),
+				NodeID: identity.NodeID(binary.LittleEndian.Uint64(row[16:24])),
 			}
 		}
 	}

@@ -261,3 +261,59 @@ func BenchmarkTextViewFreshMount(b *testing.B) {
 		app.Settle()
 	}
 }
+
+func BenchmarkBuildSelectableScene(b *testing.B) {
+	m := benchMeasurer(b)
+	v := View{}
+	cases := []struct {
+		name string
+		src  string
+	}{
+		{"Flowchart", benchFlowchart},
+		{"Sequence", benchSequence},
+		{"Class", benchClass},
+	}
+	for _, tc := range cases {
+		b.Run(tc.name, func(b *testing.B) {
+			l := v.lay(tc.src, 16, 640, m, nil, "")
+			if l.err != nil {
+				b.Fatal(l.err)
+			}
+			b.ReportAllocs()
+			b.ResetTimer()
+			for b.Loop() {
+				sel := buildSelectableScene(l.scene)
+				if len(sel.labels) == 0 {
+					b.Fatal("empty selectable scene")
+				}
+			}
+		})
+	}
+}
+
+func BenchmarkPaintCustomRadius(b *testing.B) {
+	var tick *core.Signal[int]
+	theme := &Theme{Radius: 12}
+	app := nsgotest.Start(b, func(cx *core.Scope) core.Node {
+		tick = core.NewSignal(cx, 0)
+		return View{
+			TestID: "d",
+			Source: benchFlowchart,
+			ThemeFunc: func() *Theme {
+				_ = tick.Get()
+				return theme
+			},
+		}
+	}, nsgotest.Size(800, 600))
+	if v := app.Find("id:d"); v.Kind != nsgotest.KindCanvas || len(v.Ops) == 0 {
+		b.Fatalf("diagram did not draw: %+v", v)
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	n := 0
+	for b.Loop() {
+		n++
+		app.Post(func() { tick.Set(n) })
+		app.Settle()
+	}
+}

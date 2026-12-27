@@ -96,12 +96,21 @@ type labelRun struct {
 
 // painter draws a scene's items on a canvas, in the scene's units.
 type painter struct {
-	d      *core.Drawing
-	look   *style.Look
-	m      *measurer
-	icons  map[string]*core.SVG
-	images map[string]core.Size
-	runs   []labelRun
+	d       *core.Drawing
+	look    *style.Look
+	m       *measurer
+	icons   map[string]*core.SVG
+	images  map[string]core.Size
+	runs    []labelRun
+	scratch core.Path
+
+	miterSet    bool
+	strokeInit  bool
+	strokeColor core.Color
+	lineWidth   float32
+	lineCap     core.LineCap
+	lineJoin    core.LineJoin
+	textAligned bool
 }
 
 // paint draws sc on d, in the order of its items, measuring its labels' spans with m when needed.
@@ -109,14 +118,17 @@ func paint(d *core.Drawing, sc *scene.Scene, compiled *compiledScene, theme *The
 	look := theme.look(dark)
 	// limu picks ink between Fg and Bg by contrast, ignoring alpha, so a background that is not opaque would draw labels and lines that barely show, or none. ink picks and draws them with the background laid over the appearance's instead; look keeps the actual one for patches, hollow markers and separators.
 	var ink *style.Look
+	var inkLook style.Look
+	var inkTheme style.Theme
 	if look.Theme.Bg.A < 255 {
-		th := *look.Theme
+		inkTheme = *look.Theme
 		base := &defaultLightTheme
 		if dark {
 			base = &defaultDarkTheme
 		}
-		th.Bg = style.Of(th.Bg).Over(style.Bg).Color(base)
-		ink = &style.Look{Theme: &th}
+		inkTheme.Bg = style.Of(inkTheme.Bg).Over(style.Bg).Color(base)
+		inkLook = style.Look{Theme: &inkTheme}
+		ink = &inkLook
 	}
 	var cItems []compiledItem
 	if compiled != nil {
@@ -170,9 +182,9 @@ func limuColor(c core.Color) style.Color {
 	return style.Color{R: uint8(c >> 24), G: uint8(c >> 16), B: uint8(c >> 8), A: uint8(c)}
 }
 
-// path is a path of the scene on the canvas.
-func path(sp *scene.Path) *core.Path {
-	out := &core.Path{}
+// fillPath writes sp's operations into out, pre-growing out's slice capacity.
+func fillPath(out *core.Path, sp *scene.Path) *core.Path {
+	out.Grow(len(sp.Ops))
 	at := 0
 	args := sp.Args
 	for _, op := range sp.Ops {
@@ -196,11 +208,28 @@ func path(sp *scene.Path) *core.Path {
 	return out
 }
 
+// path is a path of the scene on the canvas.
+func path(sp *scene.Path) *core.Path {
+	return fillPath(&core.Path{}, sp)
+}
+
 func boxPath(r scene.Rect, radius float64) *core.Path {
 	if radius > 0 {
 		return new(core.Path).RoundRect(float32(r.X), float32(r.Y), float32(r.W), float32(r.H), float32(radius))
 	}
 	return new(core.Path).Rect(float32(r.X), float32(r.Y), float32(r.W), float32(r.H))
+}
+
+func (p *painter) pathScratch(sp *scene.Path) *core.Path {
+	return fillPath(p.scratch.Reset(), sp)
+}
+
+func (p *painter) boxScratch(r scene.Rect, radius float64) *core.Path {
+	p.scratch.Reset()
+	if radius > 0 {
+		return p.scratch.RoundRect(float32(r.X), float32(r.Y), float32(r.W), float32(r.H), float32(radius))
+	}
+	return p.scratch.Rect(float32(r.X), float32(r.Y), float32(r.W), float32(r.H))
 }
 
 // parts draws the parts of an item's outline, paths and boxes, a box's corners rounded by the style's radius when it is Rounded, each filled and stroked as its Paint says.
@@ -230,7 +259,7 @@ func (p *painter) parts(it *scene.Item, ci *compiledItem, s style.Resolved) {
 				continue
 			}
 		} else if part.Path != nil {
-			cp = path(part.Path)
+			cp = p.pathScratch(part.Path)
 		} else {
 			if part.Box.W < 0 || part.Box.H < 0 {
 				continue
@@ -239,7 +268,7 @@ func (p *painter) parts(it *scene.Item, ci *compiledItem, s style.Resolved) {
 			if part.Rounded {
 				radius = min(max(s.Radius, 0), part.Box.W/2, part.Box.H/2)
 			}
-			cp = boxPath(part.Box, radius)
+			cp = p.boxScratch(part.Box, radius)
 		}
 		if visible(fill) {
 			p.d.SetFillColor(fill).FillPath(cp, core.NonZero)
@@ -267,16 +296,41 @@ func (p *painter) stroke(cp *core.Path, c core.Color, s style.Resolved, dash []f
 	if !join.Set() {
 		join = s.Join
 	}
-	p.d.Save()
-	p.d.SetStrokeColor(c).SetLineWidth(float32(s.StrokeWidth)).SetLineCap(lineCap(s.Cap)).SetLineJoin(lineJoin(join)).SetMiterLimit(miterLimit)
+	lw := float32(s.StrokeWidth)
+	lc := lineCap(s.Cap)
+	lj := lineJoin(join)
+	if !p.miterSet {
+		p.d.SetMiterLimit(miterLimit)
+		p.miterSet = true
+	}
+	if !p.strokeInit || p.strokeColor != c {
+		p.d.SetStrokeColor(c)
+		p.strokeColor = c
+	}
+	if !p.strokeInit || p.lineWidth != lw {
+		p.d.SetLineWidth(lw)
+		p.lineWidth = lw
+	}
+	if !p.strokeInit || p.lineCap != lc {
+		p.d.SetLineCap(lc)
+		p.lineCap = lc
+	}
+	if !p.strokeInit || p.lineJoin != lj {
+		p.d.SetLineJoin(lj)
+		p.lineJoin = lj
+	}
+	p.strokeInit = true
 	if len(dash) > 0 {
 		var buf [8]float32
 		if ds := dashes(dash, buf[:0]); ds != nil {
+			p.d.Save()
 			p.d.SetLineDash(ds...)
+			p.d.StrokePath(cp)
+			p.d.Restore()
+			return
 		}
 	}
 	p.d.StrokePath(cp)
-	p.d.Restore()
 }
 
 // dashes is a dash pattern as the canvas takes it, or nil for one SVG draws solid: none, one with a length below zero or not finite, or one with no length above zero.
@@ -344,9 +398,9 @@ func (p *painter) ends(it *scene.Item, ci *compiledItem, s style.Resolved) {
 		for _, part := range m.Outline() {
 			var cp *core.Path
 			if part.Path != nil {
-				cp = path(part.Path)
+				cp = p.pathScratch(part.Path)
 			} else {
-				cp = boxPath(part.Box, 0)
+				cp = p.boxScratch(part.Box, 0)
 			}
 			p.drawEnd(cp, part.Paint, fill, line, s, join)
 		}
@@ -381,14 +435,23 @@ func (p *painter) label(it *scene.Item, s style.Resolved) {
 	halo := color(s.Halo, s.Opacity)
 	haloed := visible(halo) && s.HaloWidth > 0
 	d := p.d
-	d.Save()
-	defer d.Restore()
-	if it.Rotate != 0 {
-		d.Translate(float32(it.At.X), float32(it.At.Y)).Rotate(float32(it.Rotate*math.Pi/180)).Translate(float32(-it.At.X), float32(-it.At.Y))
+	if !p.textAligned {
+		d.SetTextAlign(core.TextAlignLeft).SetTextBaseline(core.BaselineAlphabetic)
+		p.textAligned = true
 	}
-	d.SetTextAlign(core.TextAlignLeft).SetTextBaseline(core.BaselineAlphabetic)
-	if haloed {
-		d.SetStrokeColor(halo).SetLineWidth(float32(s.HaloWidth)).SetLineJoin(core.JoinRound)
+	needSave := it.Rotate != 0 || haloed
+	if needSave {
+		d.Save()
+		defer d.Restore()
+		if it.Rotate != 0 {
+			d.Translate(float32(it.At.X), float32(it.At.Y)).Rotate(float32(it.Rotate*math.Pi/180)).Translate(float32(-it.At.X), float32(-it.At.Y))
+		}
+		if haloed {
+			d.SetStrokeColor(halo).SetLineWidth(float32(s.HaloWidth)).SetLineJoin(core.JoinRound)
+			// Invalidate cached strokeColor so the next stroke re-emits DrawStrokeColor
+			// for linear op consumers even though Restore resets canvas stroke state.
+			p.strokeColor = 0
+		}
 	}
 	top := it.At.Y - l.Height/2
 	for _, line := range l.Lines {

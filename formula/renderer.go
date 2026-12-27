@@ -289,7 +289,24 @@ func (l *layout) drawBox(box *untie.Box, texts map[identity.NodeID]systemRun) {
 	}
 	hasTexts := len(texts) > 0
 	paths := box.Paths
-	l.runs = make([]paintRun, 0, 4)
+	runCount := 0
+	var prevPaint display.Paint
+	inGlyphRun := false
+	for i := range box.Items {
+		item := &box.Items[i]
+		switch item.Kind {
+		case display.ItemGlyphPath:
+			if !inGlyphRun || prevPaint != item.Paint {
+				runCount++
+				prevPaint = item.Paint
+				inGlyphRun = true
+			}
+		case display.ItemRule:
+			runCount++
+			inGlyphRun = false
+		}
+	}
+	l.runs = make([]paintRun, 0, runCount)
 	var run *paintRun
 	for i := range box.Items {
 		item := &box.Items[i]
@@ -300,14 +317,29 @@ func (l *layout) drawBox(box *untie.Box, texts map[identity.NodeID]systemRun) {
 				return
 			}
 			if run == nil || run.paint != item.Paint {
-				l.runs = append(l.runs, paintRun{paint: item.Paint, path: new(core.Path)})
+				segCount := 0
+				for j := i; j < len(box.Items); j++ {
+					it := &box.Items[j]
+					if it.Kind == display.ItemGlyphRef {
+						continue
+					}
+					if it.Kind != display.ItemGlyphPath || it.Paint != item.Paint {
+						break
+					}
+					if it.PathIndex >= 0 && it.PathIndex < len(paths) {
+						segCount += len(paths[it.PathIndex].Segments)
+					}
+				}
+				l.runs = append(l.runs, paintRun{paint: item.Paint, path: new(core.Path).Grow(segCount)})
 				run = &l.runs[len(l.runs)-1]
 			}
 			p := run.path
 			ox := (item.At.X - bx) * invRef
 			oy := (item.At.Y - by) * invRef
 			s := item.Em * invRef
-			for _, seg := range paths[item.PathIndex].Segments {
+			segs := paths[item.PathIndex].Segments
+			for j := range segs {
+				seg := &segs[j]
 				switch seg.Op {
 				case untie.SegMoveTo:
 					p.MoveTo(ox+seg.Points[0].X*s, oy+seg.Points[0].Y*s)
@@ -331,9 +363,9 @@ func (l *layout) drawBox(box *untie.Box, texts map[identity.NodeID]systemRun) {
 		case display.ItemRule:
 			if hasTexts {
 				if text, ok := texts[item.NodeID]; ok {
-					x, y := (item.Rect.X-bx)/referenceSize, (item.Rect.Y-by)/referenceSize
+					x, y := (item.Rect.X-bx)*invRef, (item.Rect.Y-by)*invRef
 					text.scale = item.Rect.Height / (text.metrics.Ascent + text.metrics.Descent)
-					text.x, text.y = x, y+text.metrics.Ascent*text.scale/referenceSize
+					text.x, text.y = x, y+text.metrics.Ascent*text.scale*invRef
 					l.runs = append(l.runs, paintRun{paint: item.Paint, text: &text})
 					run = nil
 					continue
@@ -342,10 +374,10 @@ func (l *layout) drawBox(box *untie.Box, texts map[identity.NodeID]systemRun) {
 			l.runs = append(l.runs, paintRun{
 				paint: item.Paint,
 				rect: untie.Rect{
-					X:      (item.Rect.X - bx) / referenceSize,
-					Y:      (item.Rect.Y - by) / referenceSize,
-					Width:  item.Rect.Width / referenceSize,
-					Height: item.Rect.Height / referenceSize,
+					X:      (item.Rect.X - bx) * invRef,
+					Y:      (item.Rect.Y - by) * invRef,
+					Width:  item.Rect.Width * invRef,
+					Height: item.Rect.Height * invRef,
 				},
 				snap: item.Snap,
 			})
