@@ -6,15 +6,15 @@ require (
 	github.com/caelyreth/untie v0.5.1
 	github.com/ebitengine/purego v0.11.3
 	github.com/firede/limu v0.5.2
-	github.com/nsgo-dev/nsgo v0.7.0
-	github.com/nsgo-dev/nsgo-tsx v0.2.0
+	github.com/nsgo-dev/nsgo v0.7.1-nightly.20261227.0.20261227075928-69d95c8b92f0
+	github.com/nsgo-dev/nsgo-tsx v0.2.1-0.20261226152632-eb8bfca15460
 	golang.org/x/image v0.49.0
 )
 
 require (
 	cloud.google.com/go/compute/metadata v0.10.0 // indirect
 	github.com/MoeForge/moego v0.1.0-alpha.3 // indirect
-	github.com/MoeForge/moejs v0.1.1 // indirect
+	github.com/MoeForge/moejs v0.2.0-alpha.5 // indirect
 	github.com/andybalholm/brotli v1.3.0 // indirect
 	github.com/clipperhouse/displaywidth v0.11.0 // indirect
 	github.com/clipperhouse/uax29/v2 v2.7.0 // indirect

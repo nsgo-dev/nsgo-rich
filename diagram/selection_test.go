@@ -353,3 +353,43 @@ func TestSortSelectableLabelsReadingOrder(t *testing.T) {
 		t.Fatalf("reading order = %v, want %v", got, want)
 	}
 }
+
+func TestBuildSelectableScenePlainMultilineLinkedAndStyled(t *testing.T) {
+	m := &measurer{}
+	v := View{}
+	src := "flowchart LR\n  A[Single] --> B[\"Line 1<br/>Line 2\"]\n  B --> C[\"<b>Bold</b> and <i>Italic</i>\"]\n  click A \"https://example.com/a\""
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		m = newMeasurer(cx)
+		return core.View{}
+	})
+	_ = app
+	l := v.lay(src, 16, 800, m, nil, "")
+	if l.err != nil {
+		t.Fatal(l.err)
+	}
+	sel := buildSelectableScene(l.scene)
+	if len(sel.links) != 1 || sel.links[0].link != "https://example.com/a" {
+		t.Fatalf("links = %+v, want 1 link", sel.links)
+	}
+	found := map[string]selectableLabel{}
+	for _, lbl := range sel.labels {
+		if lbl.spans == nil {
+			found[lbl.plain] = lbl
+		} else {
+			var b strings.Builder
+			for _, sp := range lbl.spans {
+				b.WriteString(sp.text)
+			}
+			found[b.String()] = lbl
+		}
+	}
+	if lbl, ok := found["Single"]; !ok || lbl.spans != nil || lbl.link != "https://example.com/a" {
+		t.Fatalf("plain linked label = %+v, want plain with link and nil spans", lbl)
+	}
+	if lbl, ok := found["Line 1\nLine 2"]; !ok || lbl.spans != nil {
+		t.Fatalf("plain multiline label = %+v, want plain with nil spans", lbl)
+	}
+	if lbl, ok := found["Bold and Italic"]; !ok || len(lbl.spans) == 0 {
+		t.Fatalf("styled label = %+v, want non-empty spans", lbl)
+	}
+}

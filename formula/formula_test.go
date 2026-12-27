@@ -358,3 +358,32 @@ func TestSpeech(t *testing.T) {
 		t.Errorf("no description: %q", got)
 	}
 }
+
+func TestDrawBoxPreservesMultiPaintRunsAndBounds(t *testing.T) {
+	eng, err := Default().engine()
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := `\color{red}{\frac{a+b}{c}} + \color{blue}{\sqrt{x^2+1}} + \notacommand`
+	expr := untie.Parse(src, untie.TeX, untie.Display, untie.ParseOptions{})
+	box, err := eng.LayoutContextWithOptions(context.Background(), expr, untie.Style{Size: referenceSize, Align: untie.AlignCenter}, untie.LayoutOptions{Recovery: untie.RecoveryVisible})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var l layout
+	l.drawBox(box, nil)
+	if l.failed || len(l.runs) < 4 {
+		t.Fatalf("drawBox failed=%v runs=%d, want >= 4 runs", l.failed, len(l.runs))
+	}
+	pathRuns, ruleRuns := 0, 0
+	for i := range l.runs {
+		if l.runs[i].path != nil {
+			pathRuns++
+		} else {
+			ruleRuns++
+		}
+	}
+	if pathRuns < 3 || ruleRuns < 2 {
+		t.Fatalf("got %d path runs and %d rule runs, want >=3 path runs and >=2 rule runs", pathRuns, ruleRuns)
+	}
+}

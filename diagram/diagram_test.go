@@ -23,9 +23,9 @@ const flowchart = "flowchart LR\n  A[Start] --> B{Choice}\n  B -->|yes| C[Done]"
 // texts are what a canvas's drawing writes, in order.
 func texts(v *nsgotest.View) []string {
 	var out []string
-	for _, op := range v.Ops {
-		if op.Kind == core.DrawFillText {
-			out = append(out, op.Text)
+	for i := range v.Ops {
+		if v.Ops[i].Kind == core.DrawFillText {
+			out = append(out, v.Drawing.OpText(&v.Ops[i]))
 		}
 	}
 	return out
@@ -125,10 +125,14 @@ func TestLabelsDrawInTheirFaces(t *testing.T) {
 		return View{TestID: "d", Source: "flowchart LR\n  A[\"<b>bold</b> and <i>italic</i>\"]"}
 	})
 	var bold, italic bool
-	for _, op := range app.Find("id:d").Ops {
+	d := app.Find("id:d")
+	for i := range d.Ops {
+		op := &d.Ops[i]
 		if op.Kind == core.DrawFillText {
-			bold = bold || strings.TrimSpace(op.Text) == "bold" && op.Font.Weight == core.FontWeightBold
-			italic = italic || strings.TrimSpace(op.Text) == "italic" && op.Font.Italic
+			txt := strings.TrimSpace(d.Drawing.OpText(op))
+			ft := d.Drawing.OpFont(op)
+			bold = bold || txt == "bold" && ft.Weight == core.FontWeightBold
+			italic = italic || txt == "italic" && ft.Italic
 		}
 	}
 	if !bold || !italic {
@@ -204,12 +208,14 @@ func TestTransparentBackgroundKeepsLabelContrast(t *testing.T) {
 		t.Helper()
 		labels := map[string]core.Color{}
 		var fill core.Color
-		for _, op := range app.Find(id).Ops {
+		v := app.Find(id)
+		for i := range v.Ops {
+			op := &v.Ops[i]
 			switch op.Kind {
 			case core.DrawFillColor:
 				fill = op.Color
 			case core.DrawFillText:
-				labels[op.Text] = fill
+				labels[v.Drawing.OpText(op)] = fill
 			}
 		}
 		for text, want := range map[string]core.Color{"Light": onLight, "Dark": onDark, "Custom": core.RGB(0x123456), "edge": edge} {
@@ -257,7 +263,9 @@ func TestTranslucentBackgroundKeepsInkOnFills(t *testing.T) {
 	drawn := func(id string, bg core.Color) []string {
 		var out []string
 		var fill, stroke core.Color
-		for _, op := range app.Find("id:" + id).Ops {
+		v := app.Find("id:" + id)
+		for i := range v.Ops {
+			op := &v.Ops[i]
 			c := fill
 			switch op.Kind {
 			case core.DrawFillColor:
@@ -272,10 +280,11 @@ func TestTranslucentBackgroundKeepsInkOnFills(t *testing.T) {
 			default:
 				continue
 			}
-			if op.Text == "" && (c == light || c == bg) {
+			txt := v.Drawing.OpText(op)
+			if txt == "" && (c == light || c == bg) {
 				continue
 			}
-			out = append(out, fmt.Sprintf("%v %q %08x", op.Kind, op.Text, uint32(c)))
+			out = append(out, fmt.Sprintf("%v %q %08x", op.Kind, txt, uint32(c)))
 		}
 		return out
 	}

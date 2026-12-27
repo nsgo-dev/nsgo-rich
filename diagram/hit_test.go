@@ -51,3 +51,39 @@ func TestItemAtHitsCurvedEdgesAndMarkers(t *testing.T) {
 		t.Fatalf("marker hit = %#v, want curved edge", got)
 	}
 }
+
+func TestPathNearMatchesFlattenedCurves(t *testing.T) {
+	paths := []*scene.Path{
+		new(scene.Path).MoveTo(0, 0).QuadTo(20, 40, 40, 0),
+		new(scene.Path).MoveTo(0, 0).CubeTo(0, 40, 40, 40, 40, 0),
+		new(scene.Path).MoveTo(0, 0).LineTo(20, 0).QuadTo(30, 0, 30, 10).LineTo(30, 30).Close(),
+	}
+	flattenNear := func(sp *scene.Path, p scene.Point, slop float64) bool {
+		for _, line := range sp.Flatten(0.05) {
+			for i := 1; i < len(line.Points); i++ {
+				if segmentNear(line.Points[i-1], line.Points[i], p, slop) {
+					return true
+				}
+			}
+			if line.Closed && len(line.Points) > 1 && segmentNear(line.Points[len(line.Points)-1], line.Points[0], p, slop) {
+				return true
+			}
+		}
+		return false
+	}
+	const eps = 0.06
+	for idx, sp := range paths {
+		for x := -6.0; x <= 46.0; x += 2.0 {
+			for y := -6.0; y <= 46.0; y += 2.0 {
+				p := scene.Point{X: x, Y: y}
+				got := pathNear(sp, p, 4)
+				if got && !flattenNear(sp, p, 4+eps) {
+					t.Errorf("path %d at (%.1f, %.1f): false positive pathNear=true outside 4+%.2f", idx, x, y, eps)
+				}
+				if !got && flattenNear(sp, p, 4-eps) {
+					t.Errorf("path %d at (%.1f, %.1f): false negative pathNear=false inside 4-%.2f", idx, x, y, eps)
+				}
+			}
+		}
+	}
+}

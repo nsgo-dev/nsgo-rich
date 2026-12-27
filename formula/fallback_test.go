@@ -27,9 +27,10 @@ func TestTextUsesSystemFallback(t *testing.T) {
 	waitForFont(app, r, "id:a", "id:b", "id:c")
 	for i, text := range texts {
 		var got []string
-		for _, op := range app.Find("id:" + string(rune('a'+i))).Ops {
-			if op.Kind == core.DrawFillText {
-				got = append(got, op.Text)
+		v := app.Find("id:" + string(rune('a'+i)))
+		for j := range v.Ops {
+			if v.Ops[j].Kind == core.DrawFillText {
+				got = append(got, v.Drawing.OpText(&v.Ops[j]))
 			}
 		}
 		if len(got) != 1 || got[0] != text {
@@ -179,9 +180,9 @@ func TestWrappedDisplayFormulaKeepsSystemText(t *testing.T) {
 		t.Fatalf("formula did not wrap: %v", v.Frame.Size)
 	}
 	var texts []string
-	for _, op := range v.Ops {
-		if op.Kind == core.DrawFillText {
-			texts = append(texts, op.Text)
+	for i := range v.Ops {
+		if v.Ops[i].Kind == core.DrawFillText {
+			texts = append(texts, v.Drawing.OpText(&v.Ops[i]))
 		}
 	}
 	if len(texts) != 1 || texts[0] != "中文" {

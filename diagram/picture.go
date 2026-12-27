@@ -9,30 +9,40 @@ import (
 )
 
 // pictureSizes asks the same platform service as Image for fitted pictures' natural sizes. A new scene drops old results; late replies cannot repaint its replacement.
-func pictureSizes(cx *core.Scope, current func() *scene.Scene) func() map[string]core.Size {
-	sizes := core.NewSignalFunc(cx, map[string]core.Size{}, maps.Equal)
+func pictureSizes(cx *core.Scope, current func() laidOut) func() map[string]core.Size {
+	sizes := core.NewSignalFunc[map[string]core.Size](cx, nil, maps.Equal)
 	generation := 0
 	cx.Effect(func() {
-		sc := current()
+		l := current()
 		generation++
 		this := generation
-		sizes.Set(map[string]core.Size{})
-		if sc == nil {
+		if len(sizes.GetUntracked()) > 0 {
+			sizes.Set(nil)
+		}
+		if l.scene == nil || !l.hasFitImages {
 			return
 		}
-		requested := map[string]bool{}
-		for _, it := range sc.Items {
-			pic := it.Picture
-			if pic == nil || pic.Image == "" || !pic.Fit || requested[pic.Image] {
+		var requested map[string]bool
+		for i := range l.scene.Items {
+			pic := l.scene.Items[i].Picture
+			if pic == nil || pic.Image == "" || !pic.Fit {
 				continue
 			}
 			uri := pic.Image
+			if requested[uri] {
+				continue
+			}
+			if requested == nil {
+				requested = make(map[string]bool, 4)
+			}
 			requested[uri] = true
 			cx.ImageSize(core.ImageSource{URI: uri}, func(size core.Size, err error) {
 				if generation != this || err != nil || size.Width <= 0 || size.Height <= 0 {
 					return
 				}
-				next := maps.Clone(sizes.GetUntracked())
+				cur := sizes.GetUntracked()
+				next := make(map[string]core.Size, len(cur)+1)
+				maps.Copy(next, cur)
 				next[uri] = size
 				sizes.Set(next)
 			})
