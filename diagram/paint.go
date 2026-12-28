@@ -325,10 +325,10 @@ type painter struct {
 	textAligned     bool
 }
 
-// paint draws sc on d, in the order of its items, measuring its labels' spans with m when needed.
-func paint(d *core.Drawing, sc *scene.Scene, compiled *compiledScene, theme *Theme, dark bool, m *measurer, icons map[string]*core.SVG, images map[string]core.Size) {
+// paint draws sc on d, in the order of its items, resolving theme's colors in cx and measuring its labels' spans with m when needed.
+func paint(cx *core.Scope, d *core.Drawing, sc *scene.Scene, compiled *compiledScene, theme *Theme, dark bool, m *measurer, icons map[string]*core.SVG, images map[string]core.Size) {
 	var thBuf style.Theme
-	th := theme.resolveInto(&thBuf, dark)
+	th := theme.resolveInto(cx, &thBuf, dark)
 	paintTheme(d, sc, compiled, th, dark, m, icons, images, 0, false)
 }
 
@@ -380,7 +380,7 @@ func color(c style.Color, opacity float64) core.Color {
 	return core.RGBA(uint32(c.R)<<16|uint32(c.G)<<8|uint32(c.B), float32(a))
 }
 
-// limuColor is c, packed as 0xRRGGBBAA, as limu takes it.
+// limuColor is c, a concrete color packed as 0xRRGGBBAA, as limu takes it.
 func limuColor(c core.Color) style.Color {
 	return style.Color{R: uint8(c >> 24), G: uint8(c >> 16), B: uint8(c >> 8), A: uint8(c)}
 }

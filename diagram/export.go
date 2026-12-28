@@ -76,7 +76,7 @@ func (v View) SVG(cx *core.Scope) (string, error) {
 		return "", err
 	}
 	var buf style.Theme
-	th := theme.resolveInto(&buf, core.Untracked(cx, cx.Env().Dark))
+	th := theme.resolveUntracked(cx, &buf, core.Untracked(cx, cx.Env().Dark))
 	out := svg.Render(sc, &svg.Options{Look: style.Look{Theme: th}, Literal: true, FontFamily: svgFamily, MonoFamily: svgMonoFamily})
 	head, body, _ := strings.Cut(out, ">")
 	var b strings.Builder
@@ -103,7 +103,7 @@ func (v View) Drawing(cx *core.Scope) (*core.Drawing, core.Size, error) {
 	}
 	dark := core.Untracked(cx, cx.Env().Dark)
 	var buf style.Theme
-	th := theme.resolveInto(&buf, dark)
+	th := theme.resolveUntracked(cx, &buf, dark)
 	full := core.Size{Width: core.Points(l.scene.Width), Height: core.Points(l.scene.Height)}
 	d := cx.NewDrawing()
 	if l.compiled != nil {
@@ -131,4 +131,10 @@ func (v View) exported() (string, float64, *Theme) {
 		theme = v.ThemeFunc()
 	}
 	return source, size, theme
+}
+
+// resolveUntracked is resolveInto for a file, which holds the colors shown now: the caller does not run again when the palette changes.
+func (t *Theme) resolveUntracked(cx *core.Scope, dst *style.Theme, dark bool) (th *style.Theme) {
+	cx.Untrack(func() { th = t.resolveInto(cx, dst, dark) })
+	return th
 }

@@ -53,7 +53,7 @@ type View struct {
 	TestID     string
 }
 
-// Theme is a diagram's colors, as limu's themes name them, and its corners' radius and lines' width, in points. What it leaves zero keeps the appearance's theme, so a theme may change only the colors it names.
+// Theme is a diagram's colors, as limu's themes name them, and its corners' radius and lines' width, in points. What it leaves zero keeps the appearance's theme, so a theme may change only the colors it names. Semantic colors, as core.ColorAccent, follow the palette where the view is; currentColor is the palette's text color.
 type Theme struct {
 	// Background is behind labels on lines and in hollow markers. Where it is not opaque, as core.Transparent, labels and lines on fills are drawn as if it lay over the appearance's default background, so they stay visible.
 	Background core.Color
@@ -71,8 +71,8 @@ type Theme struct {
 	StrokeWidth float32
 }
 
-// resolveInto fills dst with the appearance's theme overridden by t (or returns the shared default theme when t == nil) without allocating.
-func (t *Theme) resolveInto(dst *style.Theme, dark bool) *style.Theme {
+// resolveInto fills dst with the appearance's theme overridden by t (or returns the shared default theme when t == nil), its semantic colors resolved in cx, as limu takes only concrete ones.
+func (t *Theme) resolveInto(cx *core.Scope, dst *style.Theme, dark bool) *style.Theme {
 	if t == nil {
 		if dark {
 			return &defaultDarkTheme
@@ -85,35 +85,35 @@ func (t *Theme) resolveInto(dst *style.Theme, dark bool) *style.Theme {
 		*dst = defaultLightTheme
 	}
 	if t.Background != 0 {
-		dst.Bg = limuColor(t.Background)
+		dst.Bg = limuColor(cx.ResolveColor(t.Background))
 	}
 	if t.Text != 0 {
-		dst.Fg = limuColor(t.Text)
+		dst.Fg = limuColor(cx.ResolveColor(t.Text))
 	}
 	if t.Muted != 0 {
-		dst.Muted = limuColor(t.Muted)
+		dst.Muted = limuColor(cx.ResolveColor(t.Muted))
 	}
 	if t.Line != 0 {
-		dst.Line = limuColor(t.Line)
+		dst.Line = limuColor(cx.ResolveColor(t.Line))
 	}
 	if t.Surface != 0 {
-		dst.Surface = limuColor(t.Surface)
+		dst.Surface = limuColor(cx.ResolveColor(t.Surface))
 	}
 	if t.SurfaceAlt != 0 {
-		dst.SurfaceAlt = limuColor(t.SurfaceAlt)
+		dst.SurfaceAlt = limuColor(cx.ResolveColor(t.SurfaceAlt))
 	}
 	if t.Border != 0 {
-		dst.Border = limuColor(t.Border)
+		dst.Border = limuColor(cx.ResolveColor(t.Border))
 	}
 	if t.Accent != 0 {
-		dst.Accent = limuColor(t.Accent)
+		dst.Accent = limuColor(cx.ResolveColor(t.Accent))
 	}
 	if t.Critical != 0 {
-		dst.Critical = limuColor(t.Critical)
+		dst.Critical = limuColor(cx.ResolveColor(t.Critical))
 	}
 	for i, c := range t.Series {
 		if c != 0 {
-			dst.Series[i] = limuColor(c)
+			dst.Series[i] = limuColor(cx.ResolveColor(c))
 		}
 	}
 	if t.Radius > 0 {
@@ -408,7 +408,7 @@ func (v View) Render(cx *core.Scope) core.Node {
 					if images != nil {
 						imgs = images()
 					}
-					paint(d, sc, l.compiled, theme, env.Dark(), m, icons, imgs)
+					paint(cx, d, sc, l.compiled, theme, env.Dark(), m, icons, imgs)
 				},
 			}
 			if canvasBounds != nil {

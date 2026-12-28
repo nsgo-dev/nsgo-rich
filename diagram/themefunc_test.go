@@ -73,3 +73,33 @@ func TestPaintResolvedThemeCacheUpdatesOnThemeAndDarkSwitch(t *testing.T) {
 		t.Fatalf("restored light fills = %v, want %v", got, lightFills)
 	}
 }
+
+func TestThemeResolvesSemanticColors(t *testing.T) {
+	palette := core.DefaultTheme()
+	palette.Light.Surface, palette.Dark.Surface = core.RGB(0x123456), core.RGB(0x654321)
+	palette.Light.Accent, palette.Dark.Accent = core.RGB(0xaa5500), core.RGB(0x0055aa)
+	theme := &Theme{Surface: core.ColorSurface, Accent: core.ColorAccent, Series: [8]core.Color{core.ColorAccent}}
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		cx.SetTheme(palette)
+		return core.View{Children: []core.Node{
+			View{TestID: "flow", Source: "flowchart LR\n A[Example]", Theme: theme},
+			View{TestID: "pie", Source: "pie\n \"A\" : 1\n \"B\" : 2", ThemeFunc: func() *Theme { return theme }},
+			View{TestID: "selectable", Source: "flowchart LR\n A[Example]", Theme: theme, Selectable: true},
+		}}
+	}, nsgotest.Environment(core.Environment{Dark: false}))
+	check := func(surface, accent core.Color) {
+		t.Helper()
+		if got := fills(app.Find("id:flow")); !slices.Contains(got, surface) {
+			t.Errorf("surface %#x missing from fills %#x", surface, got)
+		}
+		if got := fills(app.Find("id:pie")); !slices.Contains(got, accent) {
+			t.Errorf("series %#x missing from fills %#x", accent, got)
+		}
+		if got, want := app.Find("id:selectable >> text:Example").Props.SelectionColor, accent.WithAlpha(defaultSelectionAlpha); got != want {
+			t.Errorf("selection = %#x, want %#x", got, want)
+		}
+	}
+	check(palette.Light.Surface, palette.Light.Accent)
+	app.SetEnvironment(core.Environment{Dark: true})
+	check(palette.Dark.Surface, palette.Dark.Accent)
+}

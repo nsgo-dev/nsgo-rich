@@ -54,7 +54,7 @@ ui.TextView{Markdown: source, Plugins: []textview.Plugin{themedDiagram}}
 
 - 调色板或外观变化时，图表就地换色。
 - 留空（零值）的字段保持默认外观，所以主题可以只设置一种颜色。
-- 颜色固定时改用 `Theme`。两者只能设置一个。
+- 颜色固定，或使用 `core.ColorAccent` 这样的语义颜色时，改用 `Theme`。两者只能设置一个。
 
 图表的画布保持透明。将 `Theme.Background` 设为 `core.Transparent`，连线标签的底色也会透明。这时，填充色上的标签和线条原本取主题背景色的地方会改用当前外观的默认背景色，因此仍然可见。
 

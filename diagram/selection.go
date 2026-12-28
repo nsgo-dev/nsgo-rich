@@ -480,7 +480,7 @@ func (v View) selectableOverlay(cx *core.Scope, laid *core.Memo[laidOut], canvas
 			theme = v.ThemeFunc()
 		}
 		var thBuf style.Theme
-		return color(theme.resolveInto(&thBuf, dark()).Accent, defaultSelectionAlpha)
+		return color(theme.resolveInto(cx, &thBuf, dark()).Accent, defaultSelectionAlpha)
 	}).Get
 	selStyle := func() core.Style {
 		return core.Style{SelectionColor: selColor()}
