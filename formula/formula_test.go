@@ -387,3 +387,54 @@ func TestDrawBoxPreservesMultiPaintRunsAndBounds(t *testing.T) {
 		t.Fatalf("got %d path runs and %d rule runs, want >=3 path runs and >=2 rule runs", pathRuns, ruleRuns)
 	}
 }
+
+func TestNearestCaretMatchesUntieBox(t *testing.T) {
+	eng, err := Default().engine()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		src      string
+		maxWidth float32
+	}{
+		{benchDisplayTeX, 0},
+		{wrappingFormula, 600},
+	} {
+		expr := untie.Parse(tc.src, untie.TeX, untie.Display, untie.ParseOptions{})
+		box, err := eng.LayoutContextWithOptions(context.Background(), expr, untie.Style{Size: referenceSize, MaxWidth: tc.maxWidth, Align: untie.AlignCenter}, untie.LayoutOptions{Recovery: untie.RecoveryVisible})
+		if err != nil {
+			t.Fatal(err)
+		}
+		b := box.Bounds()
+		for gx := range 9 {
+			for gy := range 7 {
+				p := untie.Point{
+					X: b.X + b.Width*float32(gx)/8,
+					Y: b.Y + b.Height*float32(gy)/6,
+				}
+				got, gotOK := nearestCaret(box, p)
+				want, wantOK := box.NearestCaret(p)
+				if gotOK != wantOK || got != want {
+					t.Fatalf("%q at %+v: nearestCaret=%+v (%v), want %+v (%v)", tc.src, p, got, gotOK, want, wantOK)
+				}
+			}
+		}
+	}
+}
+
+func TestLayoutSpeechCacheFollowsLocaleSwitch(t *testing.T) {
+	l := Default().parsed(layoutKey{source: `E=mc^2`}, true)
+	en, zh := locales.In("en"), locales.In("zh-Hans")
+	if got := l.speak(en); got != "E equals m c squared" {
+		t.Fatalf("en speech = %q", got)
+	}
+	if got := l.speak(en); got != "E equals m c squared" {
+		t.Fatalf("cached en speech = %q", got)
+	}
+	if got := l.speak(zh); got != "E 等于 m c的平方" {
+		t.Fatalf("zh speech = %q", got)
+	}
+	if got := l.speak(en); got != "E equals m c squared" {
+		t.Fatalf("restored en speech = %q", got)
+	}
+}

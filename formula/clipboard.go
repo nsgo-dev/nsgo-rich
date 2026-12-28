@@ -60,12 +60,13 @@ func MathML(source string, dialect Dialect, display bool) (string, error) {
 // Presentation MathML (application/mathml+xml) when serialization succeeds,
 // and the formula's dialect source (text/x-tex for TeX, text/x-typst for Typst).
 func ClipboardItem(source string, dialect Dialect, display bool) core.ClipboardItem {
+	srcBytes := []byte(source)
 	reps := make([]core.ClipboardRepresentation, 0, 3)
-	reps = append(reps, core.ClipboardRepresentation{Type: "text/plain", Data: []byte(source)})
+	reps = append(reps, core.ClipboardRepresentation{Type: "text/plain", Data: srcBytes})
 	if ml, err := mathMLBytes(source, dialect, display); err == nil && len(ml) > 0 {
 		reps = append(reps, core.ClipboardRepresentation{Type: MIMEMathML, Data: ml})
 	}
-	reps = append(reps, core.ClipboardRepresentation{Type: dialectMIME(dialect), Data: []byte(source)})
+	reps = append(reps, core.ClipboardRepresentation{Type: dialectMIME(dialect), Data: srcBytes})
 	return core.ClipboardItem{Representations: reps}
 }
 

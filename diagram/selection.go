@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/firede/limu/scene"
+	"github.com/firede/limu/style"
 	"github.com/firede/limu/text"
 
 	"github.com/nsgo-dev/nsgo/core"
@@ -66,14 +67,36 @@ func buildSelectableScene(sc *scene.Scene) selectableScene {
 	if sc == nil || len(sc.Items) == 0 {
 		return selectableScene{}
 	}
-	labelCount, linkCount := 0, 0
+	labelCount, linkCount, styledSpanCount := 0, 0, 0
 	for i := range sc.Items {
 		it := &sc.Items[i]
 		if it.Link != "" && it.Kind != scene.Edge && it.Box.W > 0 && it.Box.H > 0 {
 			linkCount++
 		}
-		if it.Label != nil && len(it.Label.Lines) > 0 {
+		if l := it.Label; l != nil && len(l.Lines) > 0 {
 			labelCount++
+			itemSpans := 0
+			styled := false
+			for _, line := range l.Lines {
+				pendingIconPad := 0.0
+				for _, sp := range line {
+					if sp.Icon != "" {
+						pendingIconPad += sp.Width
+						continue
+					}
+					if sp.Text == "" {
+						continue
+					}
+					itemSpans++
+					if sp.Face != 0 || pendingIconPad > 0 {
+						styled = true
+					}
+					pendingIconPad = 0
+				}
+			}
+			if styled && itemSpans > 0 {
+				styledSpanCount += itemSpans + max(len(l.Lines)-1, 0)
+			}
 		}
 	}
 	var out selectableScene
@@ -82,6 +105,10 @@ func buildSelectableScene(sc *scene.Scene) selectableScene {
 	}
 	if labelCount > 0 {
 		out.labels = make([]selectableLabel, 0, labelCount)
+	}
+	var spanSlab []selectableSpan
+	if styledSpanCount > 0 {
+		spanSlab = make([]selectableSpan, 0, styledSpanCount)
 	}
 	for i := range sc.Items {
 		it := &sc.Items[i]
@@ -134,28 +161,41 @@ func buildSelectableScene(sc *scene.Scene) selectableScene {
 		h := l.Height
 		align := core.TextAlignCenter
 		left := it.At.X - w/2
+		rawLeft := it.At.X - l.Width/2
 		switch it.Align {
 		case scene.Start:
 			align = core.TextAlignLeft
 			left = it.At.X
+			rawLeft = it.At.X
 		case scene.End:
 			align = core.TextAlignRight
 			left = it.At.X - w
+			rawLeft = it.At.X - l.Width
 		}
 		top := it.At.Y - h/2
+		lb := scene.Rect{X: rawLeft, Y: top, W: l.Width, H: h}
 		if it.Rotate != 0 {
 			// Shift the box so rotating around its own center matches paint's
-			// rotation around it.At.
+			// rotation around it.At, and compute the rotated LabelBox in one Sincos.
+			sin, cos := math.Sincos(it.Rotate * math.Pi / 180)
 			cx, cy := left+w/2, top+h/2
 			rx, ry := cx-it.At.X, cy-it.At.Y
-			sin, cos := math.Sincos(it.Rotate * math.Pi / 180)
 			newCX := it.At.X + rx*cos - ry*sin
 			newCY := it.At.Y + rx*sin + ry*cos
 			left = newCX - w/2
 			top = newCY - h/2
+
+			x0, y0 := math.Inf(1), math.Inf(1)
+			x1, y1 := math.Inf(-1), math.Inf(-1)
+			for _, c := range [4][2]float64{{lb.X, lb.Y}, {lb.X + lb.W, lb.Y}, {lb.X, lb.Y + lb.H}, {lb.X + lb.W, lb.Y + lb.H}} {
+				dx, dy := c[0]-it.At.X, c[1]-it.At.Y
+				px := it.At.X + dx*cos - dy*sin
+				py := it.At.Y + dx*sin + dy*cos
+				x0, y0, x1, y1 = min(x0, px), min(y0, py), max(x1, px), max(y1, py)
+			}
+			lb = scene.Rect{X: x0, Y: y0, W: x1 - x0, H: y1 - y0}
 		}
 
-		lb := it.LabelBox()
 		lbl := selectableLabel{
 			x:           left,
 			y:           top,
@@ -194,10 +234,10 @@ func buildSelectableScene(sc *scene.Scene) selectableScene {
 				lbl.plain = plainBuf.String()
 			}
 		} else {
-			spans := make([]selectableSpan, 0, textSpans+max(len(l.Lines)-1, 0))
+			start := len(spanSlab)
 			for li, line := range l.Lines {
-				if li > 0 && len(spans) > 0 {
-					spans = append(spans, selectableSpan{text: "\n", size: l.Size})
+				if li > 0 && len(spanSlab) > start {
+					spanSlab = append(spanSlab, selectableSpan{text: "\n", size: l.Size})
 				}
 				pendingIconPad := 0.0
 				for _, sp := range line {
@@ -212,7 +252,7 @@ func buildSelectableScene(sc *scene.Scene) selectableScene {
 					if sp.Face&(text.Sub|text.Sup) != 0 {
 						size /= 1.2
 					}
-					spans = append(spans, selectableSpan{
+					spanSlab = append(spanSlab, selectableSpan{
 						text:    sp.Text,
 						size:    size,
 						face:    sp.Face,
@@ -221,7 +261,7 @@ func buildSelectableScene(sc *scene.Scene) selectableScene {
 					pendingIconPad = 0
 				}
 			}
-			lbl.spans = spans
+			lbl.spans = spanSlab[start:len(spanSlab):len(spanSlab)]
 		}
 		out.labels = append(out.labels, lbl)
 	}
@@ -233,10 +273,22 @@ func buildSelectableScene(sc *scene.Scene) selectableScene {
 // visual row, left to right within a row) so dragging across nodes, edges and
 // titles follows the diagram's layout rather than its paint z-order.
 func sortSelectableLabels(labels []selectableLabel) {
-	if len(labels) <= 1 {
+	n := len(labels)
+	if n <= 1 {
 		return
 	}
-	slices.SortFunc(labels, func(a, b selectableLabel) int {
+	var stackOrder [64]int
+	var order []int
+	if n <= len(stackOrder) {
+		order = stackOrder[:n]
+	} else {
+		order = make([]int, n)
+	}
+	for i := range n {
+		order[i] = i
+	}
+	slices.SortFunc(order, func(ia, ib int) int {
+		a, b := &labels[ia], &labels[ib]
 		if c := cmp.Compare(a.sortTop, b.sortTop); c != 0 {
 			return c
 		}
@@ -245,11 +297,12 @@ func sortSelectableLabels(labels []selectableLabel) {
 		}
 		return cmp.Compare(a.index, b.index)
 	})
-	sortRow := func(row []selectableLabel) {
+	sortRow := func(row []int) {
 		if len(row) <= 1 {
 			return
 		}
-		slices.SortFunc(row, func(a, b selectableLabel) int {
+		slices.SortFunc(row, func(ia, ib int) int {
+			a, b := &labels[ia], &labels[ib]
 			if c := cmp.Compare(a.sortLeft, b.sortLeft); c != 0 {
 				return c
 			}
@@ -260,26 +313,46 @@ func sortSelectableLabels(labels []selectableLabel) {
 		})
 	}
 	rowStart := 0
-	rowTop := labels[0].sortTop
-	rowBottom := labels[0].sortBottom
-	rowCenterY := labels[0].sortCenterY
-	rowLineH := labels[0].lineHeight
-	for i := 1; i < len(labels); i++ {
-		lbl := &labels[i]
+	first := &labels[order[0]]
+	rowTop := first.sortTop
+	rowBottom := first.sortBottom
+	rowCenterY := first.sortCenterY
+	rowLineH := first.lineHeight
+	for i := 1; i < n; i++ {
+		lbl := &labels[order[i]]
 		overlap := min(rowBottom, lbl.sortBottom) - max(rowTop, lbl.sortTop)
 		band := max(rowLineH, lbl.lineHeight) * 0.75
 		if overlap > 0 && math.Abs(lbl.sortCenterY-rowCenterY) <= band {
 			rowBottom = max(rowBottom, lbl.sortBottom)
 			continue
 		}
-		sortRow(labels[rowStart:i])
+		sortRow(order[rowStart:i])
 		rowStart = i
 		rowTop = lbl.sortTop
 		rowBottom = lbl.sortBottom
 		rowCenterY = lbl.sortCenterY
 		rowLineH = lbl.lineHeight
 	}
-	sortRow(labels[rowStart:])
+	sortRow(order[rowStart:])
+
+	// Permute labels in-place following order (each element moved at most once).
+	for i := range n {
+		if order[i] == i || order[i] < 0 {
+			continue
+		}
+		tmp := labels[i]
+		cur := i
+		for {
+			next := order[cur]
+			order[cur] = -1
+			if next == i {
+				labels[cur] = tmp
+				break
+			}
+			labels[cur] = labels[next]
+			cur = next
+		}
+	}
 }
 
 func (lbl *selectableLabel) node(cx *core.Scope, selStyle func() core.Style, openLinks bool) core.Node {
@@ -364,7 +437,8 @@ func (v View) selectableOverlay(cx *core.Scope, laid *core.Memo[laidOut], canvas
 		if v.ThemeFunc != nil {
 			theme = v.ThemeFunc()
 		}
-		return color(theme.look(dark()).Theme.Accent, defaultSelectionAlpha)
+		var thBuf style.Theme
+		return color(theme.resolveInto(&thBuf, dark()).Accent, defaultSelectionAlpha)
 	}).Get
 	selStyle := func() core.Style {
 		return core.Style{SelectionColor: selColor()}

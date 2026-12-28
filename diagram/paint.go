@@ -5,6 +5,7 @@ package diagram
 import (
 	"math"
 	"sync"
+	"sync/atomic"
 
 	"github.com/firede/limu/scene"
 	"github.com/firede/limu/style"
@@ -16,112 +17,199 @@ import (
 // miterLimit is SVG's initial stroke-miterlimit, which limu's scenes leave as it is.
 const miterLimit = 4
 
-// defaultBoxRadius matches defaultLightTheme.Radius and defaultDarkTheme.Radius
-// so rounded boxes hit their precompiled path under default themes.
-const defaultBoxRadius = 4.0
-
-// compiledScene caches immutable core.Path geometry and selectable label metadata
-// for a scene across paints.
+// compiledScene caches immutable marker outlines, precomputed label runs,
+// selectable label metadata, and resolved theme colors for a scene across paints.
 type compiledScene struct {
-	once  sync.Once
-	items []compiledItem
+	once      sync.Once
+	items     []compiledItem
+	endSlab   []compiledEnd
+	labelSlab []compiledLabelRun
+
+	resolved atomic.Pointer[resolvedScene]
 
 	selOnce sync.Once
 	sel     selectableScene
 }
 
 type compiledItem struct {
-	parts []*core.Path
-	ends  []compiledEnd
+	endStart   uint32
+	endLen     uint32
+	labelStart uint32
+	labelLen   uint32
+	// labelDynamic is set when a label had an unmeasured span (Width == 0)
+	// that must be measured at paint time.
+	labelDynamic bool
 }
 
 type compiledEnd struct {
-	path  *core.Path
-	paint scene.Painting
-	join  style.Join
+	part scene.Part
+	join style.Join
 }
 
-func (c *compiledScene) init(sc *scene.Scene) []compiledItem {
+type compiledLabelRun struct {
+	text       string
+	icon       string
+	font       core.Font
+	x, y, w    float32
+	iconY      float32
+	side       float32
+	underlined bool
+}
+
+type resolvedScene struct {
+	theme style.Theme
+	dark  bool
+	items []resolvedItem
+}
+
+type resolvedItem struct {
+	fill        core.Color
+	stroke      core.Color
+	line        core.Color
+	hollow      core.Color
+	shade       core.Color
+	marker      core.Color
+	text        core.Color
+	textOpaque  core.Color
+	halo        core.Color
+	strokeWidth float32
+	haloWidth   float32
+	opacity     float32
+	radius      float64
+	lineCap     core.LineCap
+	lineJoin    core.LineJoin
+	dash        []float32
+}
+
+func (c *compiledScene) init(sc *scene.Scene) {
 	c.once.Do(func() {
 		items := make([]compiledItem, len(sc.Items))
+		endCount := 0
+		labelCount := 0
 		for i := range sc.Items {
 			it := &sc.Items[i]
-			if len(it.Parts) > 0 {
-				parts := make([]*core.Path, len(it.Parts))
-				for j, part := range it.Parts {
-					if part.Path != nil {
-						parts[j] = path(part.Path)
-					} else if part.Box.W >= 0 && part.Box.H >= 0 {
-						radius := 0.0
-						if part.Rounded {
-							radius = min(defaultBoxRadius, part.Box.W/2, part.Box.H/2)
-						}
-						parts[j] = boxPath(part.Box, radius)
-					}
-				}
-				items[i].parts = parts
+			if it.Ends[0].Type != "" {
+				endCount++
 			}
+			if it.Ends[1].Type != "" {
+				endCount++
+			}
+			if l := it.Label; l != nil && len(l.Lines) > 0 {
+				for _, line := range l.Lines {
+					labelCount += len(line)
+				}
+			}
+		}
+		var endSlab []compiledEnd
+		if endCount > 0 {
+			endSlab = make([]compiledEnd, 0, endCount)
+		}
+		var labelSlab []compiledLabelRun
+		if labelCount > 0 {
+			labelSlab = make([]compiledLabelRun, 0, labelCount)
+		}
+		for i := range sc.Items {
+			it := &sc.Items[i]
 			if it.Ends[0].Type != "" || it.Ends[1].Type != "" {
-				ends := make([]compiledEnd, 0, 2)
+				start := uint32(len(endSlab))
 				for _, m := range it.Ends {
 					if m.Type == "" {
 						continue
 					}
 					join := m.Type.Join()
 					for _, part := range m.Outline() {
-						var cp *core.Path
-						if part.Path != nil {
-							cp = path(part.Path)
-						} else {
-							cp = boxPath(part.Box, 0)
-						}
-						ends = append(ends, compiledEnd{path: cp, paint: part.Paint, join: join})
+						endSlab = append(endSlab, compiledEnd{part: part, join: join})
 					}
 				}
-				items[i].ends = ends
+				items[i].endStart = start
+				items[i].endLen = uint32(len(endSlab)) - start
+			}
+			if l := it.Label; l != nil && len(l.Lines) > 0 {
+				start := uint32(len(labelSlab))
+				top := it.At.Y - l.Height/2
+				side := float32(l.Size * 1.1)
+				dynamic := false
+				for _, line := range l.Lines {
+					y := top + l.LineHeight/2 + l.Size*0.35
+					iconY := float32(top + l.LineHeight/2 - float64(side)/2)
+					lineStart := len(labelSlab)
+					width := 0.0
+					for _, sp := range line {
+						if sp.Text == "" && sp.Icon == "" {
+							continue
+						}
+						if sp.Icon != "" {
+							labelSlab = append(labelSlab, compiledLabelRun{
+								icon:  sp.Icon,
+								x:     float32(width),
+								iconY: iconY,
+								side:  side,
+								w:     float32(sp.Width),
+							})
+							width += sp.Width
+							continue
+						}
+						if sp.Width == 0 {
+							dynamic = true
+							break
+						}
+						size, dy := l.Size, 0.0
+						if sp.Face&(text.Sub|text.Sup) != 0 {
+							dy = size / 5
+							if sp.Face&text.Sup != 0 {
+								dy = -size / 3
+							}
+							size /= 1.2
+						}
+						labelSlab = append(labelSlab, compiledLabelRun{
+							text:       sp.Text,
+							font:       font(size, sp.Face),
+							x:          float32(width),
+							y:          float32(y + dy),
+							w:          float32(sp.Width),
+							underlined: sp.Face&text.Underline != 0,
+						})
+						width += sp.Width
+					}
+					if dynamic {
+						labelSlab = labelSlab[:start]
+						break
+					}
+					x := it.At.X
+					switch it.Align {
+					case scene.Start:
+					case scene.End:
+						x -= width
+					default:
+						x -= width / 2
+					}
+					x32 := float32(x)
+					for k := lineStart; k < len(labelSlab); k++ {
+						labelSlab[k].x += x32
+					}
+					top += l.LineHeight
+				}
+				items[i].labelDynamic = dynamic
+				if !dynamic {
+					items[i].labelStart = start
+					items[i].labelLen = uint32(len(labelSlab)) - start
+				}
 			}
 		}
 		c.items = items
+		c.endSlab = endSlab
+		c.labelSlab = labelSlab
 	})
-	return c.items
 }
 
-type labelRun struct {
-	text       string
-	icon       string
-	font       core.Font
-	x, y, w    float64
-	underlined bool
-}
-
-// painter draws a scene's items on a canvas, in the scene's units.
-type painter struct {
-	d       *core.Drawing
-	look    *style.Look
-	m       *measurer
-	icons   map[string]*core.SVG
-	images  map[string]core.Size
-	runs    []labelRun
-	scratch core.Path
-
-	miterSet    bool
-	strokeInit  bool
-	strokeColor core.Color
-	lineWidth   float32
-	lineCap     core.LineCap
-	lineJoin    core.LineJoin
-	textAligned bool
-}
-
-// paint draws sc on d, in the order of its items, measuring its labels' spans with m when needed.
-func paint(d *core.Drawing, sc *scene.Scene, compiled *compiledScene, theme *Theme, dark bool, m *measurer, icons map[string]*core.SVG, images map[string]core.Size) {
-	look := theme.look(dark)
+func resolveSceneItems(sc *scene.Scene, th *style.Theme, dark bool) []resolvedItem {
+	look := style.Look{Theme: th}
 	// limu picks ink between Fg and Bg by contrast, ignoring alpha, so a background that is not opaque would draw labels and lines that barely show, or none. ink picks and draws them with the background laid over the appearance's instead; look keeps the actual one for patches, hollow markers and separators.
 	var ink *style.Look
 	var inkLook style.Look
 	var inkTheme style.Theme
-	if look.Theme.Bg.A < 255 {
-		inkTheme = *look.Theme
+	if th.Bg.A < 255 {
+		inkTheme = *th
 		base := &defaultLightTheme
 		if dark {
 			base = &defaultDarkTheme
@@ -130,17 +218,9 @@ func paint(d *core.Drawing, sc *scene.Scene, compiled *compiledScene, theme *The
 		inkLook = style.Look{Theme: &inkTheme}
 		ink = &inkLook
 	}
-	var cItems []compiledItem
-	if compiled != nil {
-		cItems = compiled.init(sc)
-	}
-	var runsBuf [8]labelRun
-	p := painter{d: d, look: look, m: m, icons: icons, images: images, runs: runsBuf[:0]}
+	out := make([]resolvedItem, len(sc.Items))
 	for i := range sc.Items {
 		it := &sc.Items[i]
-		if !look.Draws(string(it.Role)) {
-			continue
-		}
 		s := look.Resolve(string(it.Role), it.Style, it.Author)
 		if ink != nil {
 			picked := ink.Resolve(string(it.Role), it.Style, it.Author)
@@ -157,14 +237,101 @@ func paint(d *core.Drawing, sc *scene.Scene, compiled *compiledScene, theme *The
 				s.Halo = picked.Halo
 			}
 		}
+		var dash []float32
+		if len(s.Dash) > 0 {
+			dash = dashes(s.Dash, nil)
+		}
+		out[i] = resolvedItem{
+			fill:        color(s.Fill, s.Opacity),
+			stroke:      color(s.Stroke, s.Opacity),
+			line:        color(s.Line, s.Opacity),
+			hollow:      color(s.Hollow, s.Opacity),
+			shade:       color(shade(s.Shade, it.Author.Fill.Set()), s.Opacity),
+			marker:      color(s.Marker, s.Opacity),
+			text:        color(s.Text, s.Opacity),
+			textOpaque:  color(s.Text, 1),
+			halo:        color(s.Halo, s.Opacity),
+			strokeWidth: float32(s.StrokeWidth),
+			haloWidth:   float32(s.HaloWidth),
+			opacity:     float32(s.Opacity),
+			radius:      s.Radius,
+			lineCap:     lineCap(s.Cap),
+			lineJoin:    lineJoin(s.Join),
+			dash:        dash,
+		}
+	}
+	return out
+}
+
+func (c *compiledScene) resolvedFor(sc *scene.Scene, th *style.Theme, dark bool) []resolvedItem {
+	if cur := c.resolved.Load(); cur != nil && cur.dark == dark && cur.theme == *th {
+		return cur.items
+	}
+	items := resolveSceneItems(sc, th, dark)
+	c.resolved.Store(&resolvedScene{theme: *th, dark: dark, items: items})
+	return items
+}
+
+type labelRun struct {
+	text       string
+	icon       string
+	font       core.Font
+	x, y, w    float64
+	underlined bool
+}
+
+// painter draws a scene's items on a canvas, in the scene's units.
+type painter struct {
+	d      *core.Drawing
+	m      *measurer
+	icons  map[string]*core.SVG
+	images map[string]core.Size
+	runs   []labelRun
+
+	fillInit    bool
+	fillColor   core.Color
+	miterSet    bool
+	strokeInit  bool
+	strokeColor core.Color
+	lineWidth   float32
+	lineCap     core.LineCap
+	lineJoin    core.LineJoin
+	dashBuf     [8]float32
+	dashLen     int
+	dashSlice   []float32
+	textAligned bool
+}
+
+// paint draws sc on d, in the order of its items, measuring its labels' spans with m when needed.
+func paint(d *core.Drawing, sc *scene.Scene, compiled *compiledScene, theme *Theme, dark bool, m *measurer, icons map[string]*core.SVG, images map[string]core.Size) {
+	var thBuf style.Theme
+	th := theme.resolveInto(&thBuf, dark)
+	var cItems []compiledItem
+	var endSlab []compiledEnd
+	var labelSlab []compiledLabelRun
+	var rItems []resolvedItem
+	if compiled != nil {
+		compiled.init(sc)
+		cItems = compiled.items
+		endSlab = compiled.endSlab
+		labelSlab = compiled.labelSlab
+		rItems = compiled.resolvedFor(sc, th, dark)
+	} else {
+		rItems = resolveSceneItems(sc, th, dark)
+	}
+	var runsBuf [8]labelRun
+	p := painter{d: d, m: m, icons: icons, images: images, runs: runsBuf[:0]}
+	for i := range sc.Items {
+		it := &sc.Items[i]
+		rs := &rItems[i]
 		var ci *compiledItem
 		if i < len(cItems) {
 			ci = &cItems[i]
 		}
-		p.parts(it, ci, s)
-		p.ends(it, ci, s)
-		p.picture(it, s)
-		p.label(it, s)
+		p.parts(it, rs)
+		p.ends(it, ci, endSlab, rs)
+		p.picture(it, rs)
+		p.label(it, ci, labelSlab, rs)
 	}
 }
 
@@ -182,98 +349,141 @@ func limuColor(c core.Color) style.Color {
 	return style.Color{R: uint8(c >> 24), G: uint8(c >> 16), B: uint8(c >> 8), A: uint8(c)}
 }
 
-// fillPath writes sp's operations into out, pre-growing out's slice capacity.
-func fillPath(out *core.Path, sp *scene.Path) *core.Path {
-	out.Grow(len(sp.Ops))
+// emitPath writes sp's operations directly onto d's current path.
+func emitPath(d *core.Drawing, sp *scene.Path) {
 	at := 0
 	args := sp.Args
 	for _, op := range sp.Ops {
 		switch op {
 		case scene.MoveTo:
-			out.MoveTo(float32(args[at]), float32(args[at+1]))
+			d.MoveTo(float32(args[at]), float32(args[at+1]))
 			at += 2
 		case scene.LineTo:
-			out.LineTo(float32(args[at]), float32(args[at+1]))
+			d.LineTo(float32(args[at]), float32(args[at+1]))
 			at += 2
 		case scene.QuadTo:
-			out.QuadTo(float32(args[at]), float32(args[at+1]), float32(args[at+2]), float32(args[at+3]))
+			d.QuadTo(float32(args[at]), float32(args[at+1]), float32(args[at+2]), float32(args[at+3]))
 			at += 4
 		case scene.CubeTo:
-			out.CubicTo(float32(args[at]), float32(args[at+1]), float32(args[at+2]), float32(args[at+3]), float32(args[at+4]), float32(args[at+5]))
+			d.CubicTo(float32(args[at]), float32(args[at+1]), float32(args[at+2]), float32(args[at+3]), float32(args[at+4]), float32(args[at+5]))
 			at += 6
 		case scene.Close:
-			out.ClosePath()
+			d.ClosePath()
 		}
 	}
-	return out
 }
 
-// path is a path of the scene on the canvas.
-func path(sp *scene.Path) *core.Path {
-	return fillPath(&core.Path{}, sp)
-}
-
-func boxPath(r scene.Rect, radius float64) *core.Path {
+func emitBox(d *core.Drawing, r scene.Rect, radius float64) {
 	if radius > 0 {
-		return new(core.Path).RoundRect(float32(r.X), float32(r.Y), float32(r.W), float32(r.H), float32(radius))
+		d.RoundRect(float32(r.X), float32(r.Y), float32(r.W), float32(r.H), float32(radius))
+	} else {
+		d.Rect(float32(r.X), float32(r.Y), float32(r.W), float32(r.H))
 	}
-	return new(core.Path).Rect(float32(r.X), float32(r.Y), float32(r.W), float32(r.H))
 }
 
-func (p *painter) pathScratch(sp *scene.Path) *core.Path {
-	return fillPath(p.scratch.Reset(), sp)
+func (p *painter) setFill(c core.Color) {
+	if !p.fillInit || p.fillColor != c {
+		p.d.SetFillColor(c)
+		p.fillColor = c
+		p.fillInit = true
+	}
 }
 
-func (p *painter) boxScratch(r scene.Rect, radius float64) *core.Path {
-	p.scratch.Reset()
-	if radius > 0 {
-		return p.scratch.RoundRect(float32(r.X), float32(r.Y), float32(r.W), float32(r.H), float32(radius))
+func (p *painter) clearDash() {
+	if p.dashLen > 0 || len(p.dashSlice) > 0 {
+		p.d.SetLineDash()
+		p.dashLen = 0
+		p.dashSlice = nil
 	}
-	return p.scratch.Rect(float32(r.X), float32(r.Y), float32(r.W), float32(r.H))
+}
+
+func (p *painter) setDash(ds []float32) {
+	if len(ds) == 0 {
+		p.clearDash()
+		return
+	}
+	if len(ds) <= len(p.dashBuf) {
+		if len(p.dashSlice) == 0 && p.dashLen == len(ds) {
+			same := true
+			for i, v := range ds {
+				if p.dashBuf[i] != v {
+					same = false
+					break
+				}
+			}
+			if same {
+				return
+			}
+		}
+		p.d.SetLineDash(ds...)
+		p.dashLen = copy(p.dashBuf[:], ds)
+		p.dashSlice = nil
+		return
+	}
+	if len(p.dashSlice) == len(ds) {
+		same := true
+		for i, v := range ds {
+			if p.dashSlice[i] != v {
+				same = false
+				break
+			}
+		}
+		if same {
+			return
+		}
+	}
+	p.d.SetLineDash(ds...)
+	p.dashLen = 0
+	p.dashSlice = ds
 }
 
 // parts draws the parts of an item's outline, paths and boxes, a box's corners rounded by the style's radius when it is Rounded, each filled and stroked as its Paint says.
-func (p *painter) parts(it *scene.Item, ci *compiledItem, s style.Resolved) {
-	for j, part := range it.Parts {
-		fill, stroke := color(s.Fill, s.Opacity), color(s.Stroke, s.Opacity)
+func (p *painter) parts(it *scene.Item, rs *resolvedItem) {
+	for j := range it.Parts {
+		part := &it.Parts[j]
+		fill, stroke := rs.fill, rs.stroke
 		switch part.Paint {
 		case scene.StrokeOnly:
 			fill = 0
 		case scene.FillOnly:
 			stroke = 0
 		case scene.Solid:
-			fill = color(s.Line, s.Opacity)
+			fill = rs.line
 		case scene.Hollow:
-			fill = color(s.Hollow, s.Opacity)
+			fill = rs.hollow
 		case scene.Shade:
 			stroke = 0
-			fill = color(shade(s.Shade, !p.look.ThemeOnly && it.Author.Fill.Set()), s.Opacity)
+			fill = rs.shade
 		case scene.Dot:
 			stroke = 0
-			fill = color(s.Marker, s.Opacity)
+			fill = rs.marker
 		}
-		var cp *core.Path
-		if ci != nil && j < len(ci.parts) && (!part.Rounded || part.Path != nil || s.Radius == defaultBoxRadius) {
-			cp = ci.parts[j]
-			if cp == nil {
-				continue
-			}
-		} else if part.Path != nil {
-			cp = p.pathScratch(part.Path)
+		doFill := visible(fill)
+		doStroke := visible(stroke) && rs.strokeWidth > 0
+		if !doFill && !doStroke {
+			continue
+		}
+		if part.Path != nil {
+			p.d.BeginPath()
+			emitPath(p.d, part.Path)
 		} else {
 			if part.Box.W < 0 || part.Box.H < 0 {
 				continue
 			}
 			radius := 0.0
 			if part.Rounded {
-				radius = min(max(s.Radius, 0), part.Box.W/2, part.Box.H/2)
+				radius = min(max(rs.radius, 0), part.Box.W/2, part.Box.H/2)
 			}
-			cp = p.boxScratch(part.Box, radius)
+			p.d.BeginPath()
+			emitBox(p.d, part.Box, radius)
 		}
-		if visible(fill) {
-			p.d.SetFillColor(fill).FillPath(cp, core.NonZero)
+		if doFill {
+			p.setFill(fill)
+			p.d.Fill()
 		}
-		p.stroke(cp, stroke, s, s.Dash, 0)
+		if doStroke {
+			p.strokeCurrent(stroke, rs.strokeWidth, rs.lineCap, rs.lineJoin, rs.dash)
+		}
 	}
 }
 
@@ -288,17 +498,8 @@ func shade(bg style.Color, author bool) style.Color {
 // visible reports whether c paints anything.
 func visible(c core.Color) bool { return c&0xff > 0 }
 
-// stroke strokes cp in c with the style's width, caps and dashes, and its joins, or join when it is set.
-func (p *painter) stroke(cp *core.Path, c core.Color, s style.Resolved, dash []float64, join style.Join) {
-	if !visible(c) || !(s.StrokeWidth > 0) {
-		return
-	}
-	if !join.Set() {
-		join = s.Join
-	}
-	lw := float32(s.StrokeWidth)
-	lc := lineCap(s.Cap)
-	lj := lineJoin(join)
+// strokeCurrent strokes the drawing's current path with the given color, width, cap, join and dash.
+func (p *painter) strokeCurrent(c core.Color, lw float32, lc core.LineCap, lj core.LineJoin, dash []float32) {
 	if !p.miterSet {
 		p.d.SetMiterLimit(miterLimit)
 		p.miterSet = true
@@ -320,17 +521,8 @@ func (p *painter) stroke(cp *core.Path, c core.Color, s style.Resolved, dash []f
 		p.lineJoin = lj
 	}
 	p.strokeInit = true
-	if len(dash) > 0 {
-		var buf [8]float32
-		if ds := dashes(dash, buf[:0]); ds != nil {
-			p.d.Save()
-			p.d.SetLineDash(ds...)
-			p.d.StrokePath(cp)
-			p.d.Restore()
-			return
-		}
-	}
-	p.d.StrokePath(cp)
+	p.setDash(dash)
+	p.d.Stroke()
 }
 
 // dashes is a dash pattern as the canvas takes it, or nil for one SVG draws solid: none, one with a length below zero or not finite, or one with no length above zero.
@@ -376,17 +568,18 @@ func lineJoin(j style.Join) core.LineJoin {
 }
 
 // ends draws the markers at the ends of an edge: filled in the stroke's color without its opacity and stroked at it, as Pele draws them, with the corners its type turns, or else the edge's.
-func (p *painter) ends(it *scene.Item, ci *compiledItem, s style.Resolved) {
+func (p *painter) ends(it *scene.Item, ci *compiledItem, endSlab []compiledEnd, rs *resolvedItem) {
 	if it.Ends[0].Type == "" && it.Ends[1].Type == "" {
 		return
 	}
-	fill, line := color(s.Marker, s.Opacity), color(s.Stroke, s.Opacity)
+	fill, line := rs.marker, rs.stroke
 	if !visible(fill) && !visible(line) {
 		return
 	}
 	if ci != nil {
-		for _, end := range ci.ends {
-			p.drawEnd(end.path, end.paint, fill, line, s, end.join)
+		ends := endSlab[ci.endStart : ci.endStart+ci.endLen]
+		for i := range ends {
+			p.drawEnd(&ends[i].part, fill, line, rs, ends[i].join)
 		}
 		return
 	}
@@ -396,61 +589,135 @@ func (p *painter) ends(it *scene.Item, ci *compiledItem, s style.Resolved) {
 		}
 		join := m.Type.Join()
 		for _, part := range m.Outline() {
-			var cp *core.Path
-			if part.Path != nil {
-				cp = p.pathScratch(part.Path)
-			} else {
-				cp = p.boxScratch(part.Box, 0)
-			}
-			p.drawEnd(cp, part.Paint, fill, line, s, join)
+			p.drawEnd(&part, fill, line, rs, join)
 		}
 	}
 }
 
-func (p *painter) drawEnd(cp *core.Path, pt scene.Painting, fill, line core.Color, s style.Resolved, join style.Join) {
-	switch pt {
+func (p *painter) drawEnd(part *scene.Part, fill, line core.Color, rs *resolvedItem, join style.Join) {
+	var fillColor core.Color
+	doFill := false
+	doStroke := false
+	switch part.Paint {
 	case scene.FillOnly, scene.Solid:
-		p.d.SetFillColor(fill).FillPath(cp, core.NonZero)
+		fillColor = fill
+		doFill = visible(fillColor)
 	case scene.FillAndStroke:
-		p.d.SetFillColor(fill).FillPath(cp, core.NonZero)
-		p.stroke(cp, line, s, nil, join)
+		fillColor = fill
+		doFill = visible(fillColor)
+		doStroke = visible(line) && rs.strokeWidth > 0
 	case scene.StrokeOnly:
-		p.stroke(cp, line, s, nil, join)
+		doStroke = visible(line) && rs.strokeWidth > 0
 	case scene.Hollow:
-		p.d.SetFillColor(color(s.Hollow, s.Opacity)).FillPath(cp, core.NonZero)
-		p.stroke(cp, line, s, nil, join)
+		fillColor = rs.hollow
+		doFill = visible(fillColor)
+		doStroke = visible(line) && rs.strokeWidth > 0
+	}
+	if !doFill && !doStroke {
+		return
+	}
+	p.d.BeginPath()
+	if part.Path != nil {
+		emitPath(p.d, part.Path)
+	} else {
+		emitBox(p.d, part.Box, 0)
+	}
+	if doFill {
+		p.setFill(fillColor)
+		p.d.Fill()
+	}
+	if doStroke {
+		lj := rs.lineJoin
+		if join.Set() {
+			lj = lineJoin(join)
+		}
+		p.strokeCurrent(line, rs.strokeWidth, rs.lineCap, lj, nil)
 	}
 }
 
 // label draws an item's label about its At as limu's SVG places it: each line centered on it, or starting or ending there as its Align says, its baseline 0.35 of the label's size below the middle of its line, and the whole turned by Rotate degrees. A span is set in its face, a Sub or Sup span 1.2 times smaller and lowered a fifth or raised a third of the size, and an Underline span underlined. A label's halo, which keeps it clear of the lines under it, is its text stroked first.
-func (p *painter) label(it *scene.Item, s style.Resolved) {
+func (p *painter) label(it *scene.Item, ci *compiledItem, labelSlab []compiledLabelRun, rs *resolvedItem) {
 	l := it.Label
-	if l == nil || l.Empty() {
+	if l == nil || len(l.Lines) == 0 {
 		return
 	}
-	c := color(s.Text, s.Opacity)
+	c := rs.text
 	if !visible(c) {
 		return
 	}
-	halo := color(s.Halo, s.Opacity)
-	haloed := visible(halo) && s.HaloWidth > 0
+	halo := rs.halo
+	haloed := visible(halo) && rs.haloWidth > 0
 	d := p.d
+	if ci != nil && !ci.labelDynamic {
+		runs := labelSlab[ci.labelStart : ci.labelStart+ci.labelLen]
+		if len(runs) == 0 {
+			return
+		}
+		if !p.textAligned {
+			d.SetTextAlign(core.TextAlignLeft).SetTextBaseline(core.BaselineAlphabetic)
+			p.textAligned = true
+		}
+		if haloed {
+			p.clearDash()
+		}
+		needSave := it.Rotate != 0 || haloed
+		if needSave {
+			d.Save()
+			if it.Rotate != 0 {
+				d.Translate(float32(it.At.X), float32(it.At.Y)).Rotate(float32(it.Rotate*math.Pi/180)).Translate(float32(-it.At.X), float32(-it.At.Y))
+			}
+			if haloed {
+				d.SetStrokeColor(halo).SetLineWidth(rs.haloWidth).SetLineJoin(core.JoinRound)
+				// Invalidate cached stroke state so the next stroke re-emits stroke ops
+				// for linear op consumers even though Restore resets canvas stroke state.
+				p.strokeInit = false
+			}
+		}
+		if haloed {
+			for i := range runs {
+				r := &runs[i]
+				if r.icon == "" {
+					d.StrokeText(r.text, r.x, r.y, r.font)
+				}
+			}
+		}
+		for i := range runs {
+			r := &runs[i]
+			if r.icon != "" {
+				p.icon(r.icon, scene.Rect{X: float64(r.x), Y: float64(r.iconY), W: float64(r.side), H: float64(r.side)}, rs)
+			} else {
+				p.setFill(c)
+				d.FillText(r.text, r.x, r.y, r.font)
+			}
+			if r.underlined {
+				p.setFill(c)
+				// A fifteenth of the size thick and a tenth of it below the baseline.
+				fs := float64(r.font.Size)
+				d.FillRect(r.x, r.y+float32(fs/10), r.w, float32(max(1, fs/15)))
+			}
+		}
+		if needSave {
+			d.Restore()
+			p.fillInit = false
+		}
+		return
+	}
 	if !p.textAligned {
 		d.SetTextAlign(core.TextAlignLeft).SetTextBaseline(core.BaselineAlphabetic)
 		p.textAligned = true
 	}
+	if haloed {
+		p.clearDash()
+	}
 	needSave := it.Rotate != 0 || haloed
 	if needSave {
 		d.Save()
-		defer d.Restore()
 		if it.Rotate != 0 {
 			d.Translate(float32(it.At.X), float32(it.At.Y)).Rotate(float32(it.Rotate*math.Pi/180)).Translate(float32(-it.At.X), float32(-it.At.Y))
 		}
 		if haloed {
-			d.SetStrokeColor(halo).SetLineWidth(float32(s.HaloWidth)).SetLineJoin(core.JoinRound)
-			// Invalidate cached strokeColor so the next stroke re-emits DrawStrokeColor
-			// for linear op consumers even though Restore resets canvas stroke state.
-			p.strokeColor = 0
+			d.SetStrokeColor(halo).SetLineWidth(rs.haloWidth).SetLineJoin(core.JoinRound)
+			p.strokeInit = false
 		}
 	}
 	top := it.At.Y - l.Height/2
@@ -499,19 +766,24 @@ func (p *painter) label(it *scene.Item, s style.Resolved) {
 				}
 			}
 		}
-		d.SetFillColor(c)
 		for _, r := range p.runs {
 			if r.icon != "" {
 				side := l.Size * 1.1
-				p.icon(r.icon, scene.Rect{X: x + r.x, Y: top + l.LineHeight/2 - side/2, W: side, H: side}, s)
+				p.icon(r.icon, scene.Rect{X: x + r.x, Y: top + l.LineHeight/2 - side/2, W: side, H: side}, rs)
 			} else {
+				p.setFill(c)
 				d.FillText(r.text, float32(x+r.x), float32(r.y), r.font)
 			}
 			if r.underlined {
+				p.setFill(c)
 				// A fifteenth of the size thick and a tenth of it below the baseline.
 				d.FillRect(float32(x+r.x), float32(r.y+float64(r.font.Size)/10), float32(r.w), float32(max(1, float64(r.font.Size)/15)))
 			}
 		}
 		top += l.LineHeight
+	}
+	if needSave {
+		d.Restore()
+		p.fillInit = false
 	}
 }

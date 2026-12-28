@@ -12,6 +12,7 @@ import (
 	"github.com/caelyreth/untie/display"
 	"github.com/caelyreth/untie/identity"
 
+	"github.com/nsgo-dev/nsgo-rich/formula/locales"
 	"github.com/nsgo-dev/nsgo/core"
 )
 
@@ -134,6 +135,11 @@ type cachedCopy struct {
 	item core.ClipboardItem
 }
 
+type cachedSpeech struct {
+	msgs locales.Messages
+	text string
+}
+
 // layout is a formula laid out: its size in ems and its shapes, in ems from its top left corner, in runs of one paint.
 type layout struct {
 	key layoutKey
@@ -141,7 +147,9 @@ type layout struct {
 	box *untie.Box
 	// description is what assistive technology reads, nil when the formula has none.
 	description *display.AltDescription
-	runs        []paintRun
+	// speech caches the spoken description for the most recently queried locale.
+	speech atomic.Pointer[cachedSpeech]
+	runs   []paintRun
 	// copy caches the formula's clipboard representations across mounts and font-load upgrades.
 	copy *cachedCopy
 	// textExpr is retained only when a platform must supply missing text runs.
@@ -151,6 +159,18 @@ type layout struct {
 	failed bool
 	// drawn is set once runs and em are made, with the renderer's fonts.
 	drawn bool
+}
+
+func (l *layout) speak(msgs locales.Messages) string {
+	if l == nil {
+		return msgs.Formula()
+	}
+	if c := l.speech.Load(); c != nil && c.msgs == msgs {
+		return c.text
+	}
+	text := speak(msgs, l.description)
+	l.speech.Store(&cachedSpeech{msgs: msgs, text: text})
+	return text
 }
 
 func (l *layout) clipboard() *core.ClipboardItem {
@@ -176,7 +196,7 @@ type paintRun struct {
 	text  *systemRun
 }
 
-func (r paintRun) draw(d *core.Drawing, grid display.PixelGrid) {
+func (r *paintRun) draw(d *core.Drawing, grid display.PixelGrid) {
 	if t := r.text; t != nil {
 		// Shape at the measured reference size too: browser fonts round advances differently at a one-point size.
 		d.Save()
@@ -249,7 +269,13 @@ func (r *Renderer) make(key layoutKey, draw bool) *layout {
 		mode = untie.Display
 	}
 	expr := untie.Parse(key.source, dialect, mode, untie.ParseOptions{})
-	l := &layout{key: key, description: expr.Alt().Description, copy: &cachedCopy{}}
+	l := &layout{key: key}
+	// Wrapped display layouts (maxWidth > 0) inherit their label and clipboard
+	// data from the natural layout, so skip building AltDescription and copy cache.
+	if key.maxWidth == 0 {
+		l.description = expr.Alt().Description
+		l.copy = &cachedCopy{}
+	}
 	if !draw {
 		return l
 	}
@@ -290,6 +316,7 @@ func (l *layout) drawBox(box *untie.Box, texts map[identity.NodeID]systemRun) {
 	hasTexts := len(texts) > 0
 	paths := box.Paths
 	runCount := 0
+	glyphRunCount := 0
 	var prevPaint display.Paint
 	inGlyphRun := false
 	for i := range box.Items {
@@ -298,6 +325,7 @@ func (l *layout) drawBox(box *untie.Box, texts map[identity.NodeID]systemRun) {
 		case display.ItemGlyphPath:
 			if !inGlyphRun || prevPaint != item.Paint {
 				runCount++
+				glyphRunCount++
 				prevPaint = item.Paint
 				inGlyphRun = true
 			}
@@ -307,6 +335,11 @@ func (l *layout) drawBox(box *untie.Box, texts map[identity.NodeID]systemRun) {
 		}
 	}
 	l.runs = make([]paintRun, 0, runCount)
+	var pathSlab []core.Path
+	if glyphRunCount > 0 {
+		pathSlab = make([]core.Path, glyphRunCount)
+	}
+	pathIdx := 0
 	var run *paintRun
 	for i := range box.Items {
 		item := &box.Items[i]
@@ -330,7 +363,10 @@ func (l *layout) drawBox(box *untie.Box, texts map[identity.NodeID]systemRun) {
 						segCount += len(paths[it.PathIndex].Segments)
 					}
 				}
-				l.runs = append(l.runs, paintRun{paint: item.Paint, path: new(core.Path).Grow(segCount)})
+				cp := &pathSlab[pathIdx]
+				pathIdx++
+				cp.Grow(segCount)
+				l.runs = append(l.runs, paintRun{paint: item.Paint, path: cp})
 				run = &l.runs[len(l.runs)-1]
 			}
 			p := run.path

@@ -238,3 +238,35 @@ func BenchmarkTextViewMountWarm(b *testing.B) {
 		app.Settle()
 	}
 }
+
+func BenchmarkNearestCaret(b *testing.B) {
+	r := Default()
+	eng, err := r.engine()
+	if err != nil {
+		b.Fatal(err)
+	}
+	expr := untie.Parse(benchDisplayTeX, untie.TeX, untie.Display, untie.ParseOptions{})
+	box, err := eng.LayoutContextWithOptions(context.Background(), expr, untie.Style{Size: referenceSize, Align: untie.AlignCenter}, untie.LayoutOptions{Recovery: untie.RecoveryVisible})
+	if err != nil {
+		b.Fatal(err)
+	}
+	bounds := box.Bounds()
+	pts := make([]untie.Point, 0, 25)
+	for gx := range 5 {
+		for gy := range 5 {
+			pts = append(pts, untie.Point{
+				X: bounds.X + bounds.Width*float32(gx+1)/6,
+				Y: bounds.Y + bounds.Height*float32(gy+1)/6,
+			})
+		}
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	i := 0
+	for b.Loop() {
+		if _, ok := nearestCaret(box, pts[i%len(pts)]); !ok {
+			b.Fatal("no caret")
+		}
+		i++
+	}
+}

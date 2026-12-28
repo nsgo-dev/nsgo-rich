@@ -4,7 +4,6 @@ import (
 	"maps"
 
 	"github.com/firede/limu/scene"
-	"github.com/firede/limu/style"
 	"github.com/nsgo-dev/nsgo/core"
 )
 
@@ -51,23 +50,24 @@ func pictureSizes(cx *core.Scope, current func() laidOut) func() map[string]core
 	return sizes.Get
 }
 
-func (p *painter) icon(name string, box scene.Rect, s style.Resolved) {
+func (p *painter) icon(name string, box scene.Rect, rs *resolvedItem) {
 	svg := p.icons[name]
 	if svg == nil {
 		return
 	}
-	p.d.Save().SetAlpha(float32(s.Opacity)).SetFillColor(color(s.Text, 1))
+	p.d.Save().SetAlpha(rs.opacity).SetFillColor(rs.textOpaque)
 	p.d.DrawSVGIn(svg, float32(box.X), float32(box.Y), float32(box.W), float32(box.H)).Restore()
+	p.fillInit = false
 }
 
 // picture draws between an item's outline and label, as limu's scene specifies.
-func (p *painter) picture(it *scene.Item, s style.Resolved) {
+func (p *painter) picture(it *scene.Item, rs *resolvedItem) {
 	pic := it.Picture
 	if pic == nil || pic.Box.W <= 0 || pic.Box.H <= 0 {
 		return
 	}
 	if pic.Image == "" {
-		p.icon(pic.Icon, pic.Box, s)
+		p.icon(pic.Icon, pic.Box, rs)
 		return
 	}
 	box := pic.Box
@@ -82,5 +82,5 @@ func (p *painter) picture(it *scene.Item, s style.Resolved) {
 		box.Y += (box.H - h) / 2
 		box.W, box.H = w, h
 	}
-	p.d.Save().SetAlpha(float32(s.Opacity)).DrawImageIn(core.ImageSource{URI: pic.Image}, float32(box.X), float32(box.Y), float32(box.W), float32(box.H)).Restore()
+	p.d.Save().SetAlpha(rs.opacity).DrawImageIn(core.ImageSource{URI: pic.Image}, float32(box.X), float32(box.Y), float32(box.W), float32(box.H)).Restore()
 }

@@ -87,3 +87,44 @@ func TestPathNearMatchesFlattenedCurves(t *testing.T) {
 		}
 	}
 }
+
+func TestMarkerNearMatchesMarkerOutline(t *testing.T) {
+	types := []scene.MarkerType{
+		"arrow_point",
+		"arrow_circle",
+		"arrow_cross",
+		"sequence.open",
+		"sequence.half_left",
+		"sequence.half_right",
+		"sequence.stick_left",
+		"sequence.stick_right",
+	}
+	dirs := [][2]float64{{1, 0}, {-1, 0}, {0, 1}, {0.6, 0.8}}
+	refMarkerNear := func(m scene.Marker, p scene.Point, slop float64) bool {
+		for _, part := range m.Outline() {
+			b := part.Box
+			if part.Path != nil {
+				b = part.Path.Bounds()
+			}
+			if near(b, p, slop) {
+				return true
+			}
+		}
+		return false
+	}
+	for _, mt := range types {
+		for _, dir := range dirs {
+			m := scene.Marker{Type: mt, At: scene.Point{X: 20, Y: 20}, DX: dir[0], DY: dir[1]}
+			for x := 0.0; x <= 40.0; x += 2.0 {
+				for y := 0.0; y <= 40.0; y += 2.0 {
+					p := scene.Point{X: x, Y: y}
+					got := markerNear(m, p, 4)
+					want := refMarkerNear(m, p, 4)
+					if got != want {
+						t.Fatalf("marker %s dir %v at (%.1f,%.1f): markerNear=%v, want %v", mt, dir, x, y, got, want)
+					}
+				}
+			}
+		}
+	}
+}

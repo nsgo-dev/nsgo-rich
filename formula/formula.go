@@ -89,6 +89,98 @@ func (v View) Render(cx *core.Scope) core.Node {
 	if r == nil {
 		r = Default()
 	}
+	// AlignSelf keeps a container's stretch from widening it, which its em box would follow in height too.
+	base := core.Style{Fill: core.PaintCurrentColor, AlignSelf: core.AlignStart}.Merge(v.Style)
+
+	// Fast path: static source with an already-loaded font and no system-text
+	// fallback. Avoids Show, Memo, EmFunc, and CopyItemFunc reactive overhead.
+	if v.SourceFunc == nil && r.loaded.Load() {
+		key := layoutKey{source: v.Source, dialect: v.Dialect, display: v.Display}
+		l := r.parsed(key, true)
+		if l.textExpr == nil {
+			if l.failed {
+				return core.Text{Content: v.Source, Class: v.ErrorClass, Style: v.ErrorStyle, TestID: v.TestID}
+			}
+			var labelFunc func() string
+			if v.Label == "" {
+				labelFunc = func() string {
+					return l.speak(locales.For(cx))
+				}
+			}
+			viewport := textview.BlockWidth(cx)
+			var constrained map[layoutKey]*layout
+			var measure func(core.Points, core.Points) core.EmBox
+			if v.Display {
+				measure = func(width, fontSize core.Points) core.EmBox {
+					current := l
+					if !current.drawn {
+						return placeholder
+					}
+					if viewport != nil {
+						if limit := viewport(); limit > 0 {
+							if width.IsAuto() || width > limit {
+								width = limit
+							}
+						} else {
+							width = core.Auto
+						}
+					}
+					if !width.IsAuto() && float32(width) < current.em.Width*float32(fontSize) {
+						wkey := current.key
+						wkey.maxWidth = max(float32(width/fontSize)*referenceSize, .01)
+						if constrained == nil || len(constrained) >= 16 {
+							constrained = map[layoutKey]*layout{}
+						}
+						wrapped, ok := constrained[wkey]
+						if !ok {
+							wrapped = r.parsed(wkey, true)
+							if wrapped.textExpr != nil {
+								wrapped = r.withSystemText(wrapped, cx.MeasureText, cx.Env().Language())
+							}
+							constrained[wkey] = wrapped
+						}
+						if !wrapped.failed {
+							current = wrapped
+						}
+					}
+					return current.em
+				}
+			}
+			var drawn *layout
+			canvas := core.Canvas{
+				Class:     v.Class,
+				Style:     base,
+				StyleFunc: v.StyleFunc,
+				TestID:    v.TestID,
+				MeasureEm: measure,
+				Em:        l.em,
+				Label:     v.Label,
+				LabelFunc: labelFunc,
+				CopyItem:  l.clipboard(),
+				Draw: func(d *core.Drawing, size core.Size) {
+					cur := l
+					if len(constrained) > 0 {
+						cur = fitting(size, cur, constrained)
+					}
+					if !cur.drawn || len(cur.runs) == 0 {
+						return
+					}
+					drawn = cur
+					v.paintRuns(d, cx, cur, size)
+				},
+			}
+			if v.OnHit == nil {
+				return canvas
+			}
+			return v.wrapHit(cx, canvas, func() string { return v.Source }, func() *layout {
+				if drawn != nil {
+					return drawn
+				}
+				return l
+			})
+		}
+	}
+
 	source := func() string { return v.Source }
 	if v.SourceFunc != nil {
 		source = core.NewMemo(cx, v.SourceFunc).Get
@@ -111,7 +203,11 @@ func (v View) Render(cx *core.Scope) core.Node {
 		if failed {
 			return &layout{key: key, failed: true}
 		}
-		return r.withSystemText(r.parsed(key, ok), cx.MeasureText, cx.Env().Language())
+		l := r.parsed(key, ok)
+		if l.textExpr != nil {
+			return r.withSystemText(l, cx.MeasureText, cx.Env().Language())
+		}
+		return l
 	}, func(a, b *layout) bool { return a == b })
 	failed := core.NewMemo(cx, func() bool { return lay.Get().failed })
 	copyItem := core.NewMemoFunc(cx, func() *core.ClipboardItem {
@@ -133,12 +229,10 @@ func (v View) Render(cx *core.Scope) core.Node {
 	var labelFunc func() string
 	if v.Label == "" {
 		labelFunc = core.NewMemo(cx, func() string {
-			return speak(locales.For(cx), lay.Get().description)
+			return lay.Get().speak(locales.For(cx))
 		}).Get
 	}
 	viewport := textview.BlockWidth(cx)
-	// AlignSelf keeps a container's stretch from widening it, which its em box would follow in height too.
-	base := core.Style{Fill: core.PaintCurrentColor, AlignSelf: core.AlignStart}.Merge(v.Style)
 	return core.Show{
 		When: failed.Get,
 		Then: func(cx *core.Scope) core.Node {
@@ -174,7 +268,10 @@ func (v View) Render(cx *core.Scope) core.Node {
 						}
 						wrapped, ok := constrained[key]
 						if !ok {
-							wrapped = r.withSystemText(r.parsed(key, true), cx.MeasureText, cx.Env().Language())
+							wrapped = r.parsed(key, true)
+							if wrapped.textExpr != nil {
+								wrapped = r.withSystemText(wrapped, cx.MeasureText, cx.Env().Language())
+							}
 							constrained[key] = wrapped
 						}
 						if !wrapped.failed {
@@ -210,72 +307,82 @@ func (v View) Render(cx *core.Scope) core.Node {
 						return
 					}
 					drawn = l
-					scale := float32(size.Height) / (l.em.Ascent + l.em.Descent)
-					grid := display.PixelGrid{Scale: scale, PixelRatio: cx.Env().PixelRatio()}
-					d.Scale(scale, scale)
-					hideErrors := v.Streaming
-					if v.StreamingFunc != nil {
-						hideErrors = v.StreamingFunc()
-					}
-					var prevPaint display.Paint
-					hasPaint := false
-					for i := range l.runs {
-						run := &l.runs[i]
-						if hideErrors && (run.paint.Role == display.RoleError || run.paint.Role == display.RolePlaceholder) {
-							continue
-						}
-						if !hasPaint || run.paint != prevPaint {
-							fill(d, run.paint, v.ErrorStyle.Color)
-							prevPaint = run.paint
-							hasPaint = true
-						}
-						run.draw(d, grid)
-					}
+					v.paintRuns(d, cx, l, size)
 				},
 			}
 			if v.OnHit == nil {
 				return canvas
 			}
-			canvasSize := core.NewSignal(cx, core.Size{})
-			canvas.OnLayout = func(b core.Bounds) { canvasSize.Set(b.Size) }
-			var pressed core.Point
-			pressedValid := false
-			emit := func(phase HitPhase, point core.Point, clicks int, mods core.Modifiers) {
-				l := drawn
-				if l == nil {
-					l = lay.Get()
+			return v.wrapHit(cx, canvas, source, func() *layout {
+				if drawn != nil {
+					return drawn
 				}
-				p, ok := formulaPoint(l.box, canvasSize.GetUntracked(), point)
-				if !ok {
-					return
-				}
-				hit, found := l.box.At(p)
-				caret, hasCaret := l.box.NearestCaret(p)
-				diags := v.Diagnostics
-				if v.DiagnosticsFunc != nil {
-					diags = v.DiagnosticsFunc()
-				}
-				v.OnHit(HitEvent{Source: source(), Dialect: v.Dialect, Phase: phase, Hit: hit, Found: found,
-					Point: p, Caret: caret, HasCaret: hasCaret, Diagnostics: diagnosticsAt(hit, found, diags),
-					Position: point, Clicks: clicks, Modifiers: mods})
-			}
-			return core.View{
-				OnMouseMove: func(e core.MouseEvent) { emit(HitHover, e.Position, 0, e.Modifiers) },
-				OnPressDown: func(e core.PressEvent) {
-					pressed, pressedValid = e.Position, true
-					emit(HitPress, e.Position, e.Clicks, e.Modifiers)
-				},
-				OnPress: func(e core.PressEvent) {
-					point := e.Position
-					if pressedValid {
-						point = pressed
-					}
-					pressedValid = false
-					emit(HitClick, point, e.Clicks, e.Modifiers)
-				},
-				Children: []core.Node{canvas},
-			}
+				return lay.Get()
+			})
 		},
+	}
+}
+
+func (v View) paintRuns(d *core.Drawing, cx *core.Scope, l *layout, size core.Size) {
+	scale := float32(size.Height) / (l.em.Ascent + l.em.Descent)
+	grid := display.PixelGrid{Scale: scale, PixelRatio: cx.Env().PixelRatio()}
+	d.Scale(scale, scale)
+	hideErrors := v.Streaming
+	if v.StreamingFunc != nil {
+		hideErrors = v.StreamingFunc()
+	}
+	var prevPaint display.Paint
+	hasPaint := false
+	for i := range l.runs {
+		run := &l.runs[i]
+		if hideErrors && (run.paint.Role == display.RoleError || run.paint.Role == display.RolePlaceholder) {
+			continue
+		}
+		if !hasPaint || run.paint != prevPaint {
+			fill(d, run.paint, v.ErrorStyle.Color)
+			prevPaint = run.paint
+			hasPaint = true
+		}
+		run.draw(d, grid)
+	}
+}
+
+func (v View) wrapHit(cx *core.Scope, canvas core.Canvas, source func() string, currentLayout func() *layout) core.Node {
+	canvasSize := core.NewSignal(cx, core.Size{})
+	canvas.OnLayout = func(b core.Bounds) { canvasSize.Set(b.Size) }
+	var pressed core.Point
+	pressedValid := false
+	emit := func(phase HitPhase, point core.Point, clicks int, mods core.Modifiers) {
+		l := currentLayout()
+		p, ok := formulaPoint(l.box, canvasSize.GetUntracked(), point)
+		if !ok {
+			return
+		}
+		hit, found := l.box.At(p)
+		caret, hasCaret := nearestCaret(l.box, p)
+		diags := v.Diagnostics
+		if v.DiagnosticsFunc != nil {
+			diags = v.DiagnosticsFunc()
+		}
+		v.OnHit(HitEvent{Source: source(), Dialect: v.Dialect, Phase: phase, Hit: hit, Found: found,
+			Point: p, Caret: caret, HasCaret: hasCaret, Diagnostics: diagnosticsAt(hit, found, diags),
+			Position: point, Clicks: clicks, Modifiers: mods})
+	}
+	return core.View{
+		OnMouseMove: func(e core.MouseEvent) { emit(HitHover, e.Position, 0, e.Modifiers) },
+		OnPressDown: func(e core.PressEvent) {
+			pressed, pressedValid = e.Position, true
+			emit(HitPress, e.Position, e.Clicks, e.Modifiers)
+		},
+		OnPress: func(e core.PressEvent) {
+			point := e.Position
+			if pressedValid {
+				point = pressed
+			}
+			pressedValid = false
+			emit(HitClick, point, e.Clicks, e.Modifiers)
+		},
+		Children: []core.Node{canvas},
 	}
 }
 
