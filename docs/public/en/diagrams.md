@@ -73,6 +73,22 @@ diagram.View{
 - No icon is built in. A name without an SVG is left out.
 - Mermaid's `img` shapes load `http`, `https`, `asset`, `file` and `blob` addresses.
 
+## Save a diagram as a file
+
+`SVG` writes a diagram as a document, and `Drawing` records it for `RenderDrawing` to make a picture of:
+
+```go
+v := diagram.View{Source: source}
+document, err := v.SVG(cx)
+
+drawing, size, err := v.Drawing(cx)
+cx.RenderDrawing(drawing, size, 2, func(img image.Image, err error) { /* encode img as PNG */ })
+```
+
+- Both have the diagram's natural size and its colors, over the theme's background.
+- The labels of the document are set in Arial or a font as wide, so it looks the same on another computer. It has no icons.
+- `Drawing` uses the platform's font and draws icons. It leaves out pictures the diagram loads and fits to their room.
+
 ## Add links and tooltips
 
 Mermaid's `click` makes a node a link, with an optional tooltip:

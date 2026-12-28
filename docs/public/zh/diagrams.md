@@ -73,6 +73,22 @@ diagram.View{
 - 没有内置图标。名称没有对应的 SVG 时，不显示图标。
 - Mermaid 的 `img` 形状可以加载 `http`、`https`、`asset`、`file` 和 `blob` 地址。
 
+## 将图表保存为文件
+
+`SVG` 将图表写成文档，`Drawing` 则记录图表，由 `RenderDrawing` 生成图片：
+
+```go
+v := diagram.View{Source: source}
+document, err := v.SVG(cx)
+
+drawing, size, err := v.Drawing(cx)
+cx.RenderDrawing(drawing, size, 2, func(img image.Image, err error) { /* 将 img 编码为 PNG */ })
+```
+
+- 两者都使用图表的自然尺寸和颜色，并带有主题的背景色。
+- 文档里的标签使用 Arial 或同样宽度的字体，因此在其他电脑上看起来一样。文档不含图标。
+- `Drawing` 使用平台字体并绘制图标。图表加载并按空间缩放的图片不会画出。
+
 ## 添加链接和提示
 
 Mermaid 的 `click` 把节点变成链接，还可以带一段提示：
