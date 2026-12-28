@@ -497,37 +497,343 @@ var keyOfText = [numTexts]string{
 	"opTr",
 }
 
-// textsEn are the messages without arguments in en.
-var textsEn = i18n.NewTexts("Formulahatbartildedotdouble dotvector arrowacute accentgrave accentbrevecaronringcedillaogonekdouble acute accentoverbraceunderbraceoverbracketunderbracketoverparenunderparenovershellundershell, ; empty cellempty rowmissing contentplusminusasteriskslashequalsnot equal toless thangreater thanless than or equal togreater than or equal toapproximately equal tonot approximately equal toequivalent tonot equivalent tocongruent tosimilar tonot similar toplus or minusminus or plustimesdotdivided byinfinitysumproductcoproductintegraldouble integraltriple integralcontour integralpartialnablasquare rootfor allthere existsthere does not existelement ofnot an element ofcontainsdoes not containintersectionunionandornotright arrowleft arrowleft right arrowimpliesimplied byif and only ifmaps toup arrowdown arrowsubset ofsubset of or equal tosuperset ofsuperset of or equal tonot a subset ofnot a subset of or equal toperpendicular toparallel toanglecomposed withprimedouble primetriple primeleft parenthesisright parenthesisleft bracketright bracketleft braceright bracevertical bardouble vertical barleft angle bracketright angle bracketleft ceilingright ceilingleft floorright floorcommapointcolonsemicolonfactorialquestion markpercentellipsisempty setsinecosinetangentcotangentsecantcosecanthyperbolic sinehyperbolic cosinehyperbolic tangentlogarithmnatural logarithmexponentiallimitmaximumminimumsupremuminfimumargumentdeterminantgreatest common divisorleast common multiplemodulokerneldimensionrankarg maxarg minarcsinearccosinearctangentarccotangenthyperbolic cotangenthyperbolic secanthyperbolic cosecantdegreehomomorphismscommon logarithmlimit inferiorlimit superiorprobabilityprobability limitdirect limitinverse limitcardinal sineidentityimagetrace",
-	[]uint16{
-		7, 3, 3, 5, 3, 10, 12, 12, 12, 5, 5, 4, 7, 6, 19, 9,
-		10, 11, 12, 9, 10, 9, 10, 2, 2, 10, 9, 15, 4, 5, 8, 5,
-		6, 12, 9, 12, 21, 24, 22, 26, 13, 17, 12, 10, 14, 13, 13, 5,
-		3, 10, 8, 3, 7, 9, 8, 15, 15, 16, 7, 5, 11, 7, 12, 20,
-		10, 17, 8, 16, 12, 5, 3, 2, 3, 11, 10, 16, 7, 10, 14, 7,
-		8, 10, 9, 21, 11, 23, 15, 27, 16, 11, 5, 13, 5, 12, 12, 16,
-		17, 12, 13, 10, 11, 12, 19, 18, 19, 12, 13, 10, 11, 5, 5, 5,
-		9, 9, 13, 7, 8, 9, 4, 6, 7, 9, 6, 8, 15, 17, 18, 9,
-		17, 11, 5, 7, 7, 8, 7, 8, 11, 23, 21, 6, 6, 9, 4, 7,
-		7, 7, 9, 10, 12, 20, 17, 19, 6, 13, 16, 14, 14, 11, 17, 12,
-		13, 13, 8, 5, 5,
-	})
+// textsEn are the messages without arguments in en, one a line.
+var textsEn = i18n.NewTextLines(`
+Formula
+hat
+bar
+tilde
+dot
+double dot
+vector arrow
+acute accent
+grave accent
+breve
+caron
+ring
+cedilla
+ogonek
+double acute accent
+overbrace
+underbrace
+overbracket
+underbracket
+overparen
+underparen
+overshell
+undershell
+", "
+"; "
+empty cell
+empty row
+missing content
+plus
+minus
+asterisk
+slash
+equals
+not equal to
+less than
+greater than
+less than or equal to
+greater than or equal to
+approximately equal to
+not approximately equal to
+equivalent to
+not equivalent to
+congruent to
+similar to
+not similar to
+plus or minus
+minus or plus
+times
+dot
+divided by
+infinity
+sum
+product
+coproduct
+integral
+double integral
+triple integral
+contour integral
+partial
+nabla
+square root
+for all
+there exists
+there does not exist
+element of
+not an element of
+contains
+does not contain
+intersection
+union
+and
+or
+not
+right arrow
+left arrow
+left right arrow
+implies
+implied by
+if and only if
+maps to
+up arrow
+down arrow
+subset of
+subset of or equal to
+superset of
+superset of or equal to
+not a subset of
+not a subset of or equal to
+perpendicular to
+parallel to
+angle
+composed with
+prime
+double prime
+triple prime
+left parenthesis
+right parenthesis
+left bracket
+right bracket
+left brace
+right brace
+vertical bar
+double vertical bar
+left angle bracket
+right angle bracket
+left ceiling
+right ceiling
+left floor
+right floor
+comma
+point
+colon
+semicolon
+factorial
+question mark
+percent
+ellipsis
+empty set
+sine
+cosine
+tangent
+cotangent
+secant
+cosecant
+hyperbolic sine
+hyperbolic cosine
+hyperbolic tangent
+logarithm
+natural logarithm
+exponential
+limit
+maximum
+minimum
+supremum
+infimum
+argument
+determinant
+greatest common divisor
+least common multiple
+modulo
+kernel
+dimension
+rank
+arg max
+arg min
+arcsine
+arccosine
+arctangent
+arccotangent
+hyperbolic cotangent
+hyperbolic secant
+hyperbolic cosecant
+degree
+homomorphisms
+common logarithm
+limit inferior
+limit superior
+probability
+probability limit
+direct limit
+inverse limit
+cardinal sine
+identity
+image
+trace
+`)
 
-// textsZhHans are the messages without arguments in zh-Hans.
-var textsZhHans = i18n.NewTexts("公式尖帽横线波浪号点双点向量箭头锐音符抑音符短音符抑扬符圆圈下加符反尾形符双锐音符上花括号下花括号上方括号下方括号上圆括号下圆括号上龟甲括号下龟甲括号，；空单元格空行缺少内容加减星号斜线等于不等于小于大于小于或等于大于或等于约等于不约等于恒等于不恒等于全等于相似于不相似于正负负正乘点乘除以无穷大求和连乘余积积分二重积分三重积分环路积分偏梯度算子根号对于所有存在不存在属于不属于包含元素不包含元素交并且或非右箭头左箭头左右箭头推出由…推出当且仅当映射到上箭头下箭头真包含于包含于真包含包含不真包含于不包含于垂直于平行于角复合撇双撇三撇左括号右括号左方括号右方括号左花括号右花括号竖线双竖线左尖括号右尖括号左上取整右上取整左下取整右下取整逗号点冒号分号阶乘问号百分号省略号空集正弦余弦正切余切正割余割双曲正弦双曲余弦双曲正切对数自然对数指数极限最大值最小值上确界下确界辐角行列式最大公约数最小公倍数模核维数秩最大值点最小值点反正弦反余弦反正切反余切双曲余切双曲正割双曲余割次数同态常用对数下极限上极限概率依概率极限正向极限逆向极限抽样函数恒等映射像迹",
-	[]uint16{
-		6, 6, 6, 9, 3, 6, 12, 9, 9, 9, 9, 6, 9, 12, 12, 12,
-		12, 12, 12, 12, 12, 15, 15, 3, 3, 12, 6, 12, 3, 3, 6, 6,
-		6, 9, 6, 6, 15, 15, 9, 12, 9, 12, 9, 9, 12, 6, 6, 3,
-		6, 6, 9, 6, 6, 6, 6, 12, 12, 12, 3, 12, 6, 12, 6, 9,
-		6, 9, 12, 15, 3, 3, 3, 3, 3, 9, 9, 12, 6, 12, 12, 9,
-		9, 9, 12, 9, 9, 6, 15, 12, 9, 9, 3, 6, 3, 6, 6, 9,
-		9, 12, 12, 12, 12, 6, 9, 12, 12, 12, 12, 12, 12, 6, 3, 6,
-		6, 6, 6, 9, 9, 6, 6, 6, 6, 6, 6, 6, 12, 12, 12, 6,
-		12, 6, 6, 9, 9, 9, 9, 6, 9, 15, 15, 3, 3, 6, 3, 12,
-		12, 9, 9, 9, 9, 12, 12, 12, 6, 6, 12, 9, 9, 6, 15, 12,
-		12, 12, 12, 3, 3,
-	})
+// textsZhHans are the messages without arguments in zh-Hans, one a line.
+var textsZhHans = i18n.NewTextLines(`
+公式
+尖帽
+横线
+波浪号
+点
+双点
+向量箭头
+锐音符
+抑音符
+短音符
+抑扬符
+圆圈
+下加符
+反尾形符
+双锐音符
+上花括号
+下花括号
+上方括号
+下方括号
+上圆括号
+下圆括号
+上龟甲括号
+下龟甲括号
+，
+；
+空单元格
+空行
+缺少内容
+加
+减
+星号
+斜线
+等于
+不等于
+小于
+大于
+小于或等于
+大于或等于
+约等于
+不约等于
+恒等于
+不恒等于
+全等于
+相似于
+不相似于
+正负
+负正
+乘
+点乘
+除以
+无穷大
+求和
+连乘
+余积
+积分
+二重积分
+三重积分
+环路积分
+偏
+梯度算子
+根号
+对于所有
+存在
+不存在
+属于
+不属于
+包含元素
+不包含元素
+交
+并
+且
+或
+非
+右箭头
+左箭头
+左右箭头
+推出
+由…推出
+当且仅当
+映射到
+上箭头
+下箭头
+真包含于
+包含于
+真包含
+包含
+不真包含于
+不包含于
+垂直于
+平行于
+角
+复合
+撇
+双撇
+三撇
+左括号
+右括号
+左方括号
+右方括号
+左花括号
+右花括号
+竖线
+双竖线
+左尖括号
+右尖括号
+左上取整
+右上取整
+左下取整
+右下取整
+逗号
+点
+冒号
+分号
+阶乘
+问号
+百分号
+省略号
+空集
+正弦
+余弦
+正切
+余切
+正割
+余割
+双曲正弦
+双曲余弦
+双曲正切
+对数
+自然对数
+指数
+极限
+最大值
+最小值
+上确界
+下确界
+辐角
+行列式
+最大公约数
+最小公倍数
+模
+核
+维数
+秩
+最大值点
+最小值点
+反正弦
+反余弦
+反正切
+反余切
+双曲余切
+双曲正割
+双曲余割
+次数
+同态
+常用对数
+下极限
+上极限
+概率
+依概率极限
+正向极限
+逆向极限
+抽样函数
+恒等映射
+像
+迹
+`)
 
 // texts returns the messages without arguments in lang, nil for a
 // language the catalog lacks.
