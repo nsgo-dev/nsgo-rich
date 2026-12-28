@@ -24,35 +24,44 @@ func hits(it *scene.Item, p scene.Point, slop float64) bool {
 	if labelHolds(it, p) {
 		return true
 	}
-	if it.Kind == scene.Edge || linesOnly(it) {
-		for _, part := range it.Parts {
+	if it.Kind == scene.Edge || (len(it.Parts) > 0 && it.Parts[0].Paint == scene.StrokeOnly && linesOnly(it)) {
+		for i := range it.Parts {
+			part := &it.Parts[i]
 			if part.Path == nil {
 				if near(part.Box, p, slop) {
 					return true
 				}
 				continue
 			}
-			if !near(part.Path.Bounds(), p, slop) {
+			sp := part.Path
+			if len(sp.Ops) == 2 && sp.Ops[0] == scene.MoveTo && sp.Ops[1] == scene.LineTo {
+				a := scene.Point{X: sp.Args[0], Y: sp.Args[1]}
+				b := scene.Point{X: sp.Args[2], Y: sp.Args[3]}
+				if p.X >= min(a.X, b.X)-slop && p.X <= max(a.X, b.X)+slop &&
+					p.Y >= min(a.Y, b.Y)-slop && p.Y <= max(a.Y, b.Y)+slop &&
+					segmentNear(a, b, p, slop) {
+					return true
+				}
 				continue
 			}
-			if pathNear(part.Path, p, slop) {
+			if !pathBoundsNear(sp, p, slop) {
+				continue
+			}
+			if pathNear(sp, p, slop) {
 				return true
 			}
 		}
-		markerSlop := maxMarkerReach + slop
-		for _, marker := range it.Ends {
-			if marker.Type == "" {
-				continue
-			}
-			if math.Abs(p.X-marker.At.X) > markerSlop || math.Abs(p.Y-marker.At.Y) > markerSlop {
-				continue
-			}
-			for _, part := range marker.Outline() {
-				b := part.Box
-				if part.Path != nil {
-					b = part.Path.Bounds()
+		if it.Ends[0].Type != "" || it.Ends[1].Type != "" {
+			markerSlop := maxMarkerReach + slop
+			for i := range it.Ends {
+				marker := it.Ends[i]
+				if marker.Type == "" {
+					continue
 				}
-				if near(b, p, slop) {
+				if math.Abs(p.X-marker.At.X) > markerSlop || math.Abs(p.Y-marker.At.Y) > markerSlop {
+					continue
+				}
+				if markerNear(marker, p, slop) {
 					return true
 				}
 			}
@@ -67,14 +76,126 @@ func hits(it *scene.Item, p scene.Point, slop float64) bool {
 		return false
 	}
 	if it.Box.W > 0 || it.Box.H > 0 {
-		return it.Box.Contains(p)
+		return p.X >= it.Box.X && p.X <= it.Box.X+it.Box.W && p.Y >= it.Box.Y && p.Y <= it.Box.Y+it.Box.H
 	}
-	for _, part := range it.Parts {
-		b := part.Box
+	for i := range it.Parts {
+		part := &it.Parts[i]
 		if part.Path != nil {
-			b = part.Path.Bounds()
+			if pathBoundsNear(part.Path, p, 0) {
+				return true
+			}
+			continue
 		}
-		if b.Contains(p) {
+		b := part.Box
+		if p.X >= b.X && p.X <= b.X+b.W && p.Y >= b.Y && p.Y <= b.Y+b.H {
+			return true
+		}
+	}
+	return false
+}
+
+// pathBoundsNear reports whether p lies within slop of sp's control-point
+// bounding box, exiting early as soon as the points seen so far span p on both
+// axes.
+func pathBoundsNear(sp *scene.Path, p scene.Point, slop float64) bool {
+	args := sp.Args
+	if len(args) < 2 {
+		return p.X >= -slop && p.X <= slop && p.Y >= -slop && p.Y <= slop
+	}
+	x0, y0 := args[0], args[1]
+	x1, y1 := x0, y0
+	px, py := p.X, p.Y
+	for i := 2; i+1 < len(args); i += 2 {
+		x, y := args[i], args[i+1]
+		if x < x0 {
+			x0 = x
+		} else if x > x1 {
+			x1 = x
+		}
+		if y < y0 {
+			y0 = y
+		} else if y > y1 {
+			y1 = y
+		}
+		if px >= x0-slop && px <= x1+slop && py >= y0-slop && py <= y1+slop {
+			return true
+		}
+	}
+	return px >= x0-slop && px <= x1+slop && py >= y0-slop && py <= y1+slop
+}
+
+// markerNear reports whether p lies within slop of any part's bounding box in
+// marker.Outline(), avoiding allocations for the common flowchart and sequence
+// marker types.
+func markerNear(m scene.Marker, p scene.Point, slop float64) bool {
+	x, y, dx, dy := m.At.X, m.At.Y, m.DX, m.DY
+	nx, ny := -dy, dx
+	switch m.Type {
+	case "arrow_point":
+		bx, by := x-dx*scene.MarkerSize, y-dy*scene.MarkerSize
+		const half = scene.MarkerSize * 0.42
+		lx, ly := nx*half, ny*half
+		x0 := min(x, bx+lx, bx-lx)
+		x1 := max(x, bx+lx, bx-lx)
+		y0 := min(y, by+ly, by-ly)
+		y1 := max(y, by+ly, by-ly)
+		return p.X >= x0-slop && p.X <= x1+slop && p.Y >= y0-slop && p.Y <= y1+slop
+	case "arrow_circle":
+		cx, cy := x-dx*4, y-dy*4
+		const r = 3.5
+		return p.X >= cx-r-slop && p.X <= cx+r+slop && p.Y >= cy-r-slop && p.Y <= cy+r+slop
+	case "arrow_cross":
+		cx, cy := x-dx*4, y-dy*4
+		const a = 3.5
+		ux, uy := (dx+nx)*a, (dy+ny)*a
+		vx, vy := (dx-nx)*a, (dy-ny)*a
+		x0 := min(cx-ux, cx+ux, cx-vx, cx+vx)
+		x1 := max(cx-ux, cx+ux, cx-vx, cx+vx)
+		y0 := min(cy-uy, cy+uy, cy-vy, cy+vy)
+		y1 := max(cy-uy, cy+uy, cy-vy, cy+vy)
+		return p.X >= x0-slop && p.X <= x1+slop && p.Y >= y0-slop && p.Y <= y1+slop
+	case "sequence.open":
+		bx, by := x-dx*scene.MarkerSize, y-dy*scene.MarkerSize
+		const spread = 4.5
+		sx, sy := nx*dx*spread, ny*dx*spread
+		x0 := min(bx-sx, x, bx+sx)
+		x1 := max(bx-sx, x, bx+sx)
+		y0 := min(by-sy, y, by+sy)
+		y1 := max(by-sy, y, by+sy)
+		return p.X >= x0-slop && p.X <= x1+slop && p.Y >= y0-slop && p.Y <= y1+slop
+	case "sequence.half_left", "sequence.half_right":
+		side := 1.0
+		if m.Type == "sequence.half_right" {
+			side = -1.0
+		}
+		bx, by := x-dx*scene.MarkerSize, y-dy*scene.MarkerSize
+		px2, py2 := bx+nx*side*4.5, by+ny*side*4.5
+		x0 := min(x, px2, bx)
+		x1 := max(x, px2, bx)
+		y0 := min(y, py2, by)
+		y1 := max(y, py2, by)
+		return p.X >= x0-slop && p.X <= x1+slop && p.Y >= y0-slop && p.Y <= y1+slop
+	case "sequence.stick_left", "sequence.stick_right":
+		side := 1.0
+		if m.Type == "sequence.stick_right" {
+			side = -1.0
+		}
+		bx, by := x-dx*scene.MarkerSize, y-dy*scene.MarkerSize
+		px2, py2 := bx+nx*side*5, by+ny*side*5
+		x0 := min(x, px2)
+		x1 := max(x, px2)
+		y0 := min(y, py2)
+		y1 := max(y, py2)
+		return p.X >= x0-slop && p.X <= x1+slop && p.Y >= y0-slop && p.Y <= y1+slop
+	}
+	for _, part := range m.Outline() {
+		if part.Path != nil {
+			if pathBoundsNear(part.Path, p, slop) {
+				return true
+			}
+			continue
+		}
+		if near(part.Box, p, slop) {
 			return true
 		}
 	}
@@ -204,12 +325,12 @@ func cubeNear(p0, p1, p2, p3, p scene.Point, slop float64, depth int) bool {
 }
 
 func linesOnly(it *scene.Item) bool {
-	for _, part := range it.Parts {
-		if part.Paint != scene.StrokeOnly {
+	for i := 1; i < len(it.Parts); i++ {
+		if it.Parts[i].Paint != scene.StrokeOnly {
 			return false
 		}
 	}
-	return len(it.Parts) > 0
+	return true
 }
 
 func labelHolds(it *scene.Item, p scene.Point) bool {
@@ -222,18 +343,20 @@ func labelHolds(it *scene.Item, p scene.Point) bool {
 		dx, dy := p.X-it.At.X, p.Y-it.At.Y
 		p = scene.Point{X: it.At.X + dx*cos - dy*sin, Y: it.At.Y + dx*sin + dy*cos}
 	}
-	x := it.At.X - label.Width/2
+	halfH := label.Height * 0.5
+	if p.Y < it.At.Y-halfH || p.Y > it.At.Y+halfH {
+		return false
+	}
+	var x float64
 	switch it.Align {
 	case scene.Start:
 		x = it.At.X
 	case scene.End:
 		x = it.At.X - label.Width
+	default:
+		x = it.At.X - label.Width*0.5
 	}
-	r := scene.Rect{X: x, Y: it.At.Y - label.Height/2, W: label.Width, H: label.Height}
-	if !r.Contains(p) {
-		return false
-	}
-	return !label.Empty()
+	return p.X >= x && p.X <= x+label.Width
 }
 
 func near(b scene.Rect, p scene.Point, slop float64) bool {

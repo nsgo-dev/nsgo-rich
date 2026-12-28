@@ -35,3 +35,53 @@ func diagnosticsAt(hit untie.Hit, found bool, diagnostics []untie.Diagnostic) []
 	}
 	return out
 }
+
+// nearestCaret returns the caret stop in box geometrically nearest to p without
+// cloning or sorting box.CaretStops, matching box.NearestCaret identically.
+func nearestCaret(box *untie.Box, p untie.Point) (untie.CaretStop, bool) {
+	if box == nil || len(box.CaretStops) == 0 {
+		return untie.CaretStop{}, false
+	}
+	carets := box.CaretStops
+	best := carets[0]
+	bestV, bestH := caretDist(best, p)
+	for i := 1; i < len(carets); i++ {
+		c := carets[i]
+		v, h := caretDist(c, p)
+		if v < bestV || (v == bestV && (h < bestH || (h == bestH && betterCaret(c, best)))) {
+			best = c
+			bestV = v
+			bestH = h
+		}
+	}
+	return best, true
+}
+
+func caretDist(c untie.CaretStop, p untie.Point) (vertical, horizontal float32) {
+	if p.Y < c.Top {
+		vertical = c.Top - p.Y
+	} else if p.Y > c.Bottom {
+		vertical = p.Y - c.Bottom
+	}
+	horizontal = p.X - c.X
+	if horizontal < 0 {
+		horizontal = -horizontal
+	}
+	return vertical, horizontal
+}
+
+func betterCaret(a, b untie.CaretStop) bool {
+	if a.Source != b.Source {
+		return a.Source < b.Source
+	}
+	if a.Top != b.Top {
+		return a.Top < b.Top
+	}
+	if a.X != b.X {
+		return a.X < b.X
+	}
+	if a.Bottom != b.Bottom {
+		return a.Bottom < b.Bottom
+	}
+	return a.NodeID < b.NodeID
+}

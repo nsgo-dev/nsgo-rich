@@ -371,101 +371,181 @@ func encodeBox(box *untie.Box) []byte {
 			size += 4 + len(f)
 		}
 	}
-	w := binWriter{b: make([]byte, 0, size)}
-	w.f32(box.Width)
-	w.f32(box.Ascent)
-	w.f32(box.Descent)
-	w.f32(box.Italic)
-	w.f32(box.AxisHeight)
-	w.f32(box.Overflow)
+	buf := make([]byte, size)
+	pos := 0
 
-	w.u32(uint32(len(box.Items)))
+	// Header (24 bytes) + Items count (4 bytes)
+	hdr := buf[pos : pos+28]
+	binary.LittleEndian.PutUint32(hdr[0:4], math.Float32bits(box.Width))
+	binary.LittleEndian.PutUint32(hdr[4:8], math.Float32bits(box.Ascent))
+	binary.LittleEndian.PutUint32(hdr[8:12], math.Float32bits(box.Descent))
+	binary.LittleEndian.PutUint32(hdr[12:16], math.Float32bits(box.Italic))
+	binary.LittleEndian.PutUint32(hdr[16:20], math.Float32bits(box.AxisHeight))
+	binary.LittleEndian.PutUint32(hdr[20:24], math.Float32bits(box.Overflow))
+	binary.LittleEndian.PutUint32(hdr[24:28], uint32(len(box.Items)))
+	pos += 28
+
 	for i := range box.Items {
 		it := &box.Items[i]
-		w.u8(uint8(it.Kind))
-		w.u8(uint8(it.Paint.Role))
-		w.bool(it.Paint.HasExplicit)
+		buf[pos] = uint8(it.Kind)
+		buf[pos+1] = uint8(it.Paint.Role)
 		if it.Paint.HasExplicit {
-			w.u8(it.Paint.Explicit.R)
-			w.u8(it.Paint.Explicit.G)
-			w.u8(it.Paint.Explicit.B)
-			w.u8(it.Paint.Explicit.A)
+			buf[pos+2] = 1
+			buf[pos+3] = it.Paint.Explicit.R
+			buf[pos+4] = it.Paint.Explicit.G
+			buf[pos+5] = it.Paint.Explicit.B
+			buf[pos+6] = it.Paint.Explicit.A
+			pos += 7
+		} else {
+			buf[pos+2] = 0
+			pos += 3
 		}
-		w.rect(it.Bound)
-		w.u64(uint64(it.NodeID))
-		w.i32(it.PathIndex)
-		w.rect(it.Rect)
-		w.u8(uint8(it.Snap))
-		w.str(it.FontID)
-		w.u16(it.Glyph)
-		w.point(it.At)
-		w.f32(it.Em)
+		mid := buf[pos : pos+49]
+		binary.LittleEndian.PutUint32(mid[0:4], math.Float32bits(it.Bound.X))
+		binary.LittleEndian.PutUint32(mid[4:8], math.Float32bits(it.Bound.Y))
+		binary.LittleEndian.PutUint32(mid[8:12], math.Float32bits(it.Bound.Width))
+		binary.LittleEndian.PutUint32(mid[12:16], math.Float32bits(it.Bound.Height))
+		binary.LittleEndian.PutUint64(mid[16:24], uint64(it.NodeID))
+		binary.LittleEndian.PutUint32(mid[24:28], uint32(int32(it.PathIndex)))
+		binary.LittleEndian.PutUint32(mid[28:32], math.Float32bits(it.Rect.X))
+		binary.LittleEndian.PutUint32(mid[32:36], math.Float32bits(it.Rect.Y))
+		binary.LittleEndian.PutUint32(mid[36:40], math.Float32bits(it.Rect.Width))
+		binary.LittleEndian.PutUint32(mid[40:44], math.Float32bits(it.Rect.Height))
+		mid[44] = uint8(it.Snap)
+		binary.LittleEndian.PutUint32(mid[45:49], uint32(len(it.FontID)))
+		pos += 49
+		if len(it.FontID) > 0 {
+			pos += copy(buf[pos:], it.FontID)
+		}
+		tail := buf[pos : pos+14]
+		binary.LittleEndian.PutUint16(tail[0:2], it.Glyph)
+		binary.LittleEndian.PutUint32(tail[2:6], math.Float32bits(it.At.X))
+		binary.LittleEndian.PutUint32(tail[6:10], math.Float32bits(it.At.Y))
+		binary.LittleEndian.PutUint32(tail[10:14], math.Float32bits(it.Em))
+		pos += 14
 	}
 
-	w.u32(uint32(len(box.Paths)))
+	binary.LittleEndian.PutUint32(buf[pos:pos+4], uint32(len(box.Paths)))
+	pos += 4
 	for i := range box.Paths {
 		path := &box.Paths[i]
-		w.rect(path.Bound)
 		segs := path.Segments
-		w.u32(uint32(len(segs)))
+		ph := buf[pos : pos+20]
+		binary.LittleEndian.PutUint32(ph[0:4], math.Float32bits(path.Bound.X))
+		binary.LittleEndian.PutUint32(ph[4:8], math.Float32bits(path.Bound.Y))
+		binary.LittleEndian.PutUint32(ph[8:12], math.Float32bits(path.Bound.Width))
+		binary.LittleEndian.PutUint32(ph[12:16], math.Float32bits(path.Bound.Height))
+		binary.LittleEndian.PutUint32(ph[16:20], uint32(len(segs)))
+		pos += 20
 		for j := range segs {
 			seg := &segs[j]
-			w.u8(uint8(seg.Op))
 			switch seg.Op {
 			case geometry.SegMoveTo, geometry.SegLineTo:
-				w.point(seg.Points[0])
+				s := buf[pos : pos+9]
+				s[0] = uint8(seg.Op)
+				binary.LittleEndian.PutUint32(s[1:5], math.Float32bits(seg.Points[0].X))
+				binary.LittleEndian.PutUint32(s[5:9], math.Float32bits(seg.Points[0].Y))
+				pos += 9
 			case geometry.SegQuadTo:
-				w.point(seg.Points[0])
-				w.point(seg.Points[1])
+				s := buf[pos : pos+17]
+				s[0] = uint8(seg.Op)
+				binary.LittleEndian.PutUint32(s[1:5], math.Float32bits(seg.Points[0].X))
+				binary.LittleEndian.PutUint32(s[5:9], math.Float32bits(seg.Points[0].Y))
+				binary.LittleEndian.PutUint32(s[9:13], math.Float32bits(seg.Points[1].X))
+				binary.LittleEndian.PutUint32(s[13:17], math.Float32bits(seg.Points[1].Y))
+				pos += 17
 			case geometry.SegCubeTo:
-				w.point(seg.Points[0])
-				w.point(seg.Points[1])
-				w.point(seg.Points[2])
+				s := buf[pos : pos+25]
+				s[0] = uint8(seg.Op)
+				binary.LittleEndian.PutUint32(s[1:5], math.Float32bits(seg.Points[0].X))
+				binary.LittleEndian.PutUint32(s[5:9], math.Float32bits(seg.Points[0].Y))
+				binary.LittleEndian.PutUint32(s[9:13], math.Float32bits(seg.Points[1].X))
+				binary.LittleEndian.PutUint32(s[13:17], math.Float32bits(seg.Points[1].Y))
+				binary.LittleEndian.PutUint32(s[17:21], math.Float32bits(seg.Points[2].X))
+				binary.LittleEndian.PutUint32(s[21:25], math.Float32bits(seg.Points[2].Y))
+				pos += 25
+			default:
+				buf[pos] = uint8(seg.Op)
+				pos++
 			}
 		}
 	}
 
-	w.u32(uint32(len(box.Hits)))
+	binary.LittleEndian.PutUint32(buf[pos:pos+4], uint32(len(box.Hits)))
+	pos += 4
 	for i := range box.Hits {
 		hit := &box.Hits[i]
-		w.srcRange(hit.Source)
-		w.rect(hit.Area)
-		w.i32(hit.Depth)
-		w.u8(uint8(hit.Kind))
-		w.u64(uint64(hit.NodeID))
+		row := buf[pos : pos+37]
+		binary.LittleEndian.PutUint32(row[0:4], uint32(int32(hit.Source.Start)))
+		binary.LittleEndian.PutUint32(row[4:8], uint32(int32(hit.Source.End)))
+		binary.LittleEndian.PutUint32(row[8:12], math.Float32bits(hit.Area.X))
+		binary.LittleEndian.PutUint32(row[12:16], math.Float32bits(hit.Area.Y))
+		binary.LittleEndian.PutUint32(row[16:20], math.Float32bits(hit.Area.Width))
+		binary.LittleEndian.PutUint32(row[20:24], math.Float32bits(hit.Area.Height))
+		binary.LittleEndian.PutUint32(row[24:28], uint32(int32(hit.Depth)))
+		row[28] = uint8(hit.Kind)
+		binary.LittleEndian.PutUint64(row[29:37], uint64(hit.NodeID))
+		pos += 37
 	}
 
-	w.u32(uint32(len(box.CaretStops)))
+	binary.LittleEndian.PutUint32(buf[pos:pos+4], uint32(len(box.CaretStops)))
+	pos += 4
 	for i := range box.CaretStops {
 		c := &box.CaretStops[i]
-		w.i32(c.Source)
-		w.f32(c.X)
-		w.f32(c.Top)
-		w.f32(c.Bottom)
-		w.u64(uint64(c.NodeID))
+		row := buf[pos : pos+24]
+		binary.LittleEndian.PutUint32(row[0:4], uint32(int32(c.Source)))
+		binary.LittleEndian.PutUint32(row[4:8], math.Float32bits(c.X))
+		binary.LittleEndian.PutUint32(row[8:12], math.Float32bits(c.Top))
+		binary.LittleEndian.PutUint32(row[12:16], math.Float32bits(c.Bottom))
+		binary.LittleEndian.PutUint64(row[16:24], uint64(c.NodeID))
+		pos += 24
 	}
 
-	w.u32(uint32(len(box.FontUsage.Faces)))
+	binary.LittleEndian.PutUint32(buf[pos:pos+4], uint32(len(box.FontUsage.Faces)))
+	pos += 4
 	for i := range box.FontUsage.Faces {
 		f := &box.FontUsage.Faces[i]
-		w.srcRange(f.Source)
-		w.str(f.FaceID)
-		w.bool(f.Fallback)
-		w.bool(f.Missing)
+		fh := buf[pos : pos+12]
+		binary.LittleEndian.PutUint32(fh[0:4], uint32(int32(f.Source.Start)))
+		binary.LittleEndian.PutUint32(fh[4:8], uint32(int32(f.Source.End)))
+		binary.LittleEndian.PutUint32(fh[8:12], uint32(len(f.FaceID)))
+		pos += 12
+		if len(f.FaceID) > 0 {
+			pos += copy(buf[pos:], f.FaceID)
+		}
+		if f.Fallback {
+			buf[pos] = 1
+		}
+		if f.Missing {
+			buf[pos+1] = 1
+		}
+		pos += 2
 	}
 
-	w.u32(uint32(len(box.FontUsage.Missing)))
+	binary.LittleEndian.PutUint32(buf[pos:pos+4], uint32(len(box.FontUsage.Missing)))
+	pos += 4
 	for i := range box.FontUsage.Missing {
 		m := &box.FontUsage.Missing[i]
-		w.srcRange(m.Source)
-		w.str(m.Text)
-		w.u32(uint32(len(m.TriedFaces)))
+		mh := buf[pos : pos+12]
+		binary.LittleEndian.PutUint32(mh[0:4], uint32(int32(m.Source.Start)))
+		binary.LittleEndian.PutUint32(mh[4:8], uint32(int32(m.Source.End)))
+		binary.LittleEndian.PutUint32(mh[8:12], uint32(len(m.Text)))
+		pos += 12
+		if len(m.Text) > 0 {
+			pos += copy(buf[pos:], m.Text)
+		}
+		binary.LittleEndian.PutUint32(buf[pos:pos+4], uint32(len(m.TriedFaces)))
+		pos += 4
 		for _, f := range m.TriedFaces {
-			w.str(f)
+			binary.LittleEndian.PutUint32(buf[pos:pos+4], uint32(len(f)))
+			pos += 4
+			if len(f) > 0 {
+				pos += copy(buf[pos:], f)
+			}
 		}
 	}
 
-	return w.b
+	return buf[:pos]
 }
 
 func decodeBox(data []byte) (*untie.Box, error) {
@@ -473,39 +553,94 @@ func decodeBox(data []byte) (*untie.Box, error) {
 		return nil, nil
 	}
 	r := binReader{b: data}
+	if !r.need(24) {
+		return nil, r.err
+	}
+	hdr := r.b[r.pos : r.pos+24]
+	r.pos += 24
 	box := &untie.Box{
-		Width:      r.f32(),
-		Ascent:     r.f32(),
-		Descent:    r.f32(),
-		Italic:     r.f32(),
-		AxisHeight: r.f32(),
-		Overflow:   r.f32(),
+		Width:      math.Float32frombits(binary.LittleEndian.Uint32(hdr[0:4])),
+		Ascent:     math.Float32frombits(binary.LittleEndian.Uint32(hdr[4:8])),
+		Descent:    math.Float32frombits(binary.LittleEndian.Uint32(hdr[8:12])),
+		Italic:     math.Float32frombits(binary.LittleEndian.Uint32(hdr[12:16])),
+		AxisHeight: math.Float32frombits(binary.LittleEndian.Uint32(hdr[16:20])),
+		Overflow:   math.Float32frombits(binary.LittleEndian.Uint32(hdr[20:24])),
 	}
 
+	var lastFontID string
 	if n := int(r.u32()); n > 0 {
-		if !r.need(n * 16) {
+		if !r.need(n * 66) {
 			return nil, r.err
 		}
 		box.Items = make([]display.Item, n)
-		var lastFontID string
+		b := r.b
+		pos := r.pos
+		end := len(b)
 		for i := range box.Items {
-			it := &box.Items[i]
-			it.Kind = display.ItemKind(r.u8())
-			it.Paint.Role = display.Role(r.u8())
-			it.Paint.HasExplicit = r.bool()
-			if it.Paint.HasExplicit {
-				it.Paint.Explicit = display.RGBA{R: r.u8(), G: r.u8(), B: r.u8(), A: r.u8()}
+			if end-pos < 52 {
+				r.pos = pos
+				r.err = errors.New("formula: truncated wire message")
+				return nil, r.err
 			}
-			it.Bound = r.rect()
-			it.NodeID = identity.NodeID(r.u64())
-			it.PathIndex = r.i32()
-			it.Rect = r.rect()
-			it.Snap = display.SnapAxis(r.u8())
-			it.FontID = r.strIntern(&lastFontID)
-			it.Glyph = r.u16()
-			it.At = r.point()
-			it.Em = r.f32()
+			it := &box.Items[i]
+			it.Kind = display.ItemKind(b[pos])
+			it.Paint.Role = display.Role(b[pos+1])
+			hasExplicit := b[pos+2] != 0
+			it.Paint.HasExplicit = hasExplicit
+			pos += 3
+			if hasExplicit {
+				if end-pos < 53 {
+					r.pos = pos
+					r.err = errors.New("formula: truncated wire message")
+					return nil, r.err
+				}
+				it.Paint.Explicit = display.RGBA{R: b[pos], G: b[pos+1], B: b[pos+2], A: b[pos+3]}
+				pos += 4
+			}
+			mid := b[pos : pos+49]
+			pos += 49
+			it.Bound = geometry.Rect{
+				X:      math.Float32frombits(binary.LittleEndian.Uint32(mid[0:4])),
+				Y:      math.Float32frombits(binary.LittleEndian.Uint32(mid[4:8])),
+				Width:  math.Float32frombits(binary.LittleEndian.Uint32(mid[8:12])),
+				Height: math.Float32frombits(binary.LittleEndian.Uint32(mid[12:16])),
+			}
+			it.NodeID = identity.NodeID(binary.LittleEndian.Uint64(mid[16:24]))
+			it.PathIndex = int(int32(binary.LittleEndian.Uint32(mid[24:28])))
+			it.Rect = geometry.Rect{
+				X:      math.Float32frombits(binary.LittleEndian.Uint32(mid[28:32])),
+				Y:      math.Float32frombits(binary.LittleEndian.Uint32(mid[32:36])),
+				Width:  math.Float32frombits(binary.LittleEndian.Uint32(mid[36:40])),
+				Height: math.Float32frombits(binary.LittleEndian.Uint32(mid[40:44])),
+			}
+			it.Snap = display.SnapAxis(mid[44])
+			fnu := binary.LittleEndian.Uint32(mid[45:49])
+			if uint64(fnu)+14 > uint64(end-pos) {
+				r.pos = pos
+				r.err = errors.New("formula: truncated wire message")
+				return nil, r.err
+			}
+			fn := int(fnu)
+			if fn > 0 {
+				raw := b[pos : pos+fn]
+				pos += fn
+				if len(lastFontID) == fn && string(raw) == lastFontID {
+					it.FontID = lastFontID
+				} else {
+					lastFontID = string(raw)
+					it.FontID = lastFontID
+				}
+			}
+			tail := b[pos : pos+14]
+			pos += 14
+			it.Glyph = binary.LittleEndian.Uint16(tail[0:2])
+			it.At = geometry.Point{
+				X: math.Float32frombits(binary.LittleEndian.Uint32(tail[2:6])),
+				Y: math.Float32frombits(binary.LittleEndian.Uint32(tail[6:10])),
+			}
+			it.Em = math.Float32frombits(binary.LittleEndian.Uint32(tail[10:14]))
 		}
+		r.pos = pos
 	}
 
 	if n := int(r.u32()); n > 0 {
@@ -513,65 +648,108 @@ func decodeBox(data []byte) (*untie.Box, error) {
 			return nil, r.err
 		}
 		box.Paths = make([]display.PathTemplate, n)
+		b := r.b
+		pos := r.pos
+		end := len(b)
 		var segSlab []geometry.Segment
 		for i := range box.Paths {
-			box.Paths[i].Bound = r.rect()
-			if k := int(r.u32()); k > 0 {
-				if !r.need(k) {
+			if end-pos < 20 {
+				r.pos = pos
+				r.err = errors.New("formula: truncated wire message")
+				return nil, r.err
+			}
+			ph := b[pos : pos+20]
+			pos += 20
+			box.Paths[i].Bound = geometry.Rect{
+				X:      math.Float32frombits(binary.LittleEndian.Uint32(ph[0:4])),
+				Y:      math.Float32frombits(binary.LittleEndian.Uint32(ph[4:8])),
+				Width:  math.Float32frombits(binary.LittleEndian.Uint32(ph[8:12])),
+				Height: math.Float32frombits(binary.LittleEndian.Uint32(ph[12:16])),
+			}
+			ku := binary.LittleEndian.Uint32(ph[16:20])
+			if ku == 0 {
+				continue
+			}
+			if uint64(ku) > uint64(end-pos) {
+				r.pos = pos
+				r.err = errors.New("formula: truncated wire message")
+				return nil, r.err
+			}
+			k := int(ku)
+			var segs []geometry.Segment
+			if n == 1 {
+				segs = make([]geometry.Segment, k)
+			} else {
+				if len(segSlab) < k {
+					chunk := max(k, min((n-i)*24, 1024))
+					segSlab = make([]geometry.Segment, chunk)
+				}
+				segs = segSlab[:k:k]
+				segSlab = segSlab[k:]
+			}
+			for j := range segs {
+				if pos >= end {
+					r.pos = pos
+					r.err = errors.New("formula: truncated wire message")
 					return nil, r.err
 				}
-				var segs []geometry.Segment
-				if n == 1 {
-					segs = make([]geometry.Segment, k)
-				} else {
-					if len(segSlab) < k {
-						chunk := max(k, min((n-i)*24, 512))
-						segSlab = make([]geometry.Segment, chunk)
+				op := geometry.SegOp(b[pos])
+				pos++
+				segs[j].Op = op
+				switch op {
+				case geometry.SegMoveTo, geometry.SegLineTo:
+					if end-pos < 8 {
+						r.pos = pos
+						r.err = errors.New("formula: truncated wire message")
+						return nil, r.err
 					}
-					segs = segSlab[:k:k]
-					segSlab = segSlab[k:]
-				}
-				for j := range segs {
-					op := geometry.SegOp(r.u8())
-					segs[j].Op = op
-					switch op {
-					case geometry.SegMoveTo, geometry.SegLineTo:
-						segs[j].Points[0] = r.point()
-					case geometry.SegQuadTo:
-						if r.need(16) {
-							b := r.b[r.pos : r.pos+16]
-							r.pos += 16
-							segs[j].Points[0] = geometry.Point{
-								X: math.Float32frombits(binary.LittleEndian.Uint32(b[0:4])),
-								Y: math.Float32frombits(binary.LittleEndian.Uint32(b[4:8])),
-							}
-							segs[j].Points[1] = geometry.Point{
-								X: math.Float32frombits(binary.LittleEndian.Uint32(b[8:12])),
-								Y: math.Float32frombits(binary.LittleEndian.Uint32(b[12:16])),
-							}
-						}
-					case geometry.SegCubeTo:
-						if r.need(24) {
-							b := r.b[r.pos : r.pos+24]
-							r.pos += 24
-							segs[j].Points[0] = geometry.Point{
-								X: math.Float32frombits(binary.LittleEndian.Uint32(b[0:4])),
-								Y: math.Float32frombits(binary.LittleEndian.Uint32(b[4:8])),
-							}
-							segs[j].Points[1] = geometry.Point{
-								X: math.Float32frombits(binary.LittleEndian.Uint32(b[8:12])),
-								Y: math.Float32frombits(binary.LittleEndian.Uint32(b[12:16])),
-							}
-							segs[j].Points[2] = geometry.Point{
-								X: math.Float32frombits(binary.LittleEndian.Uint32(b[16:20])),
-								Y: math.Float32frombits(binary.LittleEndian.Uint32(b[20:24])),
-							}
-						}
+					s := b[pos : pos+8]
+					pos += 8
+					segs[j].Points[0] = geometry.Point{
+						X: math.Float32frombits(binary.LittleEndian.Uint32(s[0:4])),
+						Y: math.Float32frombits(binary.LittleEndian.Uint32(s[4:8])),
+					}
+				case geometry.SegQuadTo:
+					if end-pos < 16 {
+						r.pos = pos
+						r.err = errors.New("formula: truncated wire message")
+						return nil, r.err
+					}
+					s := b[pos : pos+16]
+					pos += 16
+					segs[j].Points[0] = geometry.Point{
+						X: math.Float32frombits(binary.LittleEndian.Uint32(s[0:4])),
+						Y: math.Float32frombits(binary.LittleEndian.Uint32(s[4:8])),
+					}
+					segs[j].Points[1] = geometry.Point{
+						X: math.Float32frombits(binary.LittleEndian.Uint32(s[8:12])),
+						Y: math.Float32frombits(binary.LittleEndian.Uint32(s[12:16])),
+					}
+				case geometry.SegCubeTo:
+					if end-pos < 24 {
+						r.pos = pos
+						r.err = errors.New("formula: truncated wire message")
+						return nil, r.err
+					}
+					s := b[pos : pos+24]
+					pos += 24
+					segs[j].Points[0] = geometry.Point{
+						X: math.Float32frombits(binary.LittleEndian.Uint32(s[0:4])),
+						Y: math.Float32frombits(binary.LittleEndian.Uint32(s[4:8])),
+					}
+					segs[j].Points[1] = geometry.Point{
+						X: math.Float32frombits(binary.LittleEndian.Uint32(s[8:12])),
+						Y: math.Float32frombits(binary.LittleEndian.Uint32(s[12:16])),
+					}
+					segs[j].Points[2] = geometry.Point{
+						X: math.Float32frombits(binary.LittleEndian.Uint32(s[16:20])),
+						Y: math.Float32frombits(binary.LittleEndian.Uint32(s[20:24])),
 					}
 				}
-				box.Paths[i].Segments = segs
 			}
+			box.Paths[i].Segments = segs
 		}
+		r.pos = pos
 	}
 
 	if n := int(r.u32()); n > 0 {
@@ -625,11 +803,10 @@ func decodeBox(data []byte) (*untie.Box, error) {
 			return nil, r.err
 		}
 		box.FontUsage.Faces = make([]display.FaceUse, n)
-		var lastFaceID string
 		for i := range box.FontUsage.Faces {
 			box.FontUsage.Faces[i] = display.FaceUse{
 				Source:   r.srcRange(),
-				FaceID:   r.strIntern(&lastFaceID),
+				FaceID:   r.strIntern(&lastFontID),
 				Fallback: r.bool(),
 				Missing:  r.bool(),
 			}

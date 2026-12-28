@@ -96,9 +96,6 @@ func literal(n *display.AltNode) string {
 
 func (s speaker) node(n *display.AltNode) string {
 	m := s.m
-	if name, ok := operatorName(m, n); ok {
-		return name
-	}
 	switch n.Kind {
 	case display.AltKindRow:
 		if len(n.Parts) == 0 {
@@ -107,8 +104,14 @@ func (s speaker) node(n *display.AltNode) string {
 		if len(n.Parts) == 1 {
 			return strings.TrimSpace(s.node(&n.Parts[0].Node))
 		}
-		var first string
-		var b strings.Builder
+		if k0 := n.Parts[0].Node.Kind; k0 == display.AltKindOperator || k0 == display.AltKindSpace {
+			if name, ok := operatorNameRow(m, n); ok {
+				return name
+			}
+		}
+		var partsBuf [16]string
+		words := partsBuf[:0]
+		total := 0
 		for i := 0; i < len(n.Parts); i++ {
 			var w string
 			if number := numberAt(n.Parts, i); number != "" {
@@ -121,21 +124,28 @@ func (s speaker) node(n *display.AltNode) string {
 			if w == "" {
 				continue
 			}
-			if first == "" {
-				first = w
-				continue
-			}
-			if b.Len() == 0 {
-				b.Grow(len(first) + len(w) + 16)
-				b.WriteString(first)
-			}
-			b.WriteByte(' ')
-			b.WriteString(w)
+			words = append(words, w)
+			total += len(w)
 		}
-		if b.Len() > 0 {
+		switch len(words) {
+		case 0:
+			return ""
+		case 1:
+			return words[0]
+		case 2:
+			return words[0] + " " + words[1]
+		case 3:
+			return words[0] + " " + words[1] + " " + words[2]
+		default:
+			var b strings.Builder
+			b.Grow(total + len(words) - 1)
+			b.WriteString(words[0])
+			for _, w := range words[1:] {
+				b.WriteByte(' ')
+				b.WriteString(w)
+			}
 			return b.String()
 		}
-		return first
 	case display.AltKindGlyph, display.AltKindSizedDelimiter:
 		if n.Text == "." && n.Kind == display.AltKindSizedDelimiter {
 			return ""
@@ -144,6 +154,9 @@ func (s speaker) node(n *display.AltNode) string {
 	case display.AltKindText:
 		return n.Text
 	case display.AltKindOperator:
+		if name, ok := operatorNameOp(m, n.Text); ok {
+			return name
+		}
 		return s.glyph(n.Text)
 	case display.AltKindFraction:
 		var numNode, denNode *display.AltNode
@@ -420,13 +433,15 @@ func (s speaker) rows(rows []display.AltRow, cells bool) string {
 		sep = m.CellSeparator()
 	}
 	rowSep := m.RowSeparator()
-	var out strings.Builder
-	var cellBuf strings.Builder
+	var rowBuf [8]string
+	spokenRows := rowBuf[:0]
+	totalOut := 0
+	var cellBuf [8]string
 	for i := range rows {
 		items := rows[i].Items
-		cellBuf.Reset()
+		cellWords := cellBuf[:0]
+		cellBytes := 0
 		empty := 0
-		count := 0
 		for j := range items {
 			w := s.node(&items[j])
 			if w == "" && cells {
@@ -434,25 +449,51 @@ func (s speaker) rows(rows []display.AltRow, cells bool) string {
 				empty++
 			}
 			if w != "" {
-				if count > 0 {
-					cellBuf.WriteString(sep)
-				}
-				cellBuf.WriteString(w)
-				count++
+				cellWords = append(cellWords, w)
+				cellBytes += len(w)
 			}
 		}
 		var text string
-		if count == 0 || cells && empty == len(items) {
+		switch {
+		case len(cellWords) == 0 || cells && empty == len(items):
 			text = m.EmptyRow()
-		} else {
-			text = cellBuf.String()
+		case len(cellWords) == 1:
+			text = cellWords[0]
+		case len(cellWords) == 2:
+			text = cellWords[0] + sep + cellWords[1]
+		case len(cellWords) == 3:
+			text = cellWords[0] + sep + cellWords[1] + sep + cellWords[2]
+		default:
+			var cb strings.Builder
+			cb.Grow(cellBytes + (len(cellWords)-1)*len(sep))
+			cb.WriteString(cellWords[0])
+			for _, w := range cellWords[1:] {
+				cb.WriteString(sep)
+				cb.WriteString(w)
+			}
+			text = cb.String()
 		}
-		if i > 0 {
-			out.WriteString(rowSep)
-		}
-		out.WriteString(m.Row(i+1, text))
+		r := m.Row(i+1, text)
+		spokenRows = append(spokenRows, r)
+		totalOut += len(r)
 	}
-	return out.String()
+	switch len(spokenRows) {
+	case 1:
+		return spokenRows[0]
+	case 2:
+		return spokenRows[0] + rowSep + spokenRows[1]
+	case 3:
+		return spokenRows[0] + rowSep + spokenRows[1] + rowSep + spokenRows[2]
+	default:
+		var out strings.Builder
+		out.Grow(totalOut + (len(spokenRows)-1)*len(rowSep))
+		out.WriteString(spokenRows[0])
+		for _, r := range spokenRows[1:] {
+			out.WriteString(rowSep)
+			out.WriteString(r)
+		}
+		return out.String()
+	}
 }
 
 // glyph says a character: by its name, as itself when it is letters and digits, else as a symbol.
@@ -467,8 +508,49 @@ func (s speaker) glyph(text string) string {
 		if (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') {
 			return text
 		}
-		if f, ok := symbolNames[text]; ok {
-			return f(s.m)
+		switch b {
+		case '+':
+			return s.m.SymPlus()
+		case '-':
+			return s.m.SymMinus()
+		case '=':
+			return s.m.SymEquals()
+		case '(':
+			return s.m.SymLeftParenthesis()
+		case ')':
+			return s.m.SymRightParenthesis()
+		case ',':
+			return s.m.SymComma()
+		case '.':
+			return s.m.SymPoint()
+		case '*':
+			return s.m.SymAsterisk()
+		case '/':
+			return s.m.SymSlash()
+		case '<':
+			return s.m.SymLessThan()
+		case '>':
+			return s.m.SymGreaterThan()
+		case '[':
+			return s.m.SymLeftBracket()
+		case ']':
+			return s.m.SymRightBracket()
+		case '{':
+			return s.m.SymLeftBrace()
+		case '}':
+			return s.m.SymRightBrace()
+		case '|':
+			return s.m.SymVerticalBar()
+		case ':':
+			return s.m.SymColon()
+		case ';':
+			return s.m.SymSemicolon()
+		case '!':
+			return s.m.SymFactorial()
+		case '?':
+			return s.m.SymQuestionMark()
+		case '%':
+			return s.m.SymPercent()
 		}
 		return s.m.Symbol(text)
 	}
@@ -478,6 +560,42 @@ func (s speaker) glyph(text string) string {
 		if n1+n2 == len(text) && r2 >= '\ufe00' && r2 <= '\ufe0f' {
 			text = text[:n1]
 		}
+	}
+	switch text {
+	case "−":
+		return s.m.SymMinus()
+	case "∞":
+		return s.m.SymInfinity()
+	case "∑":
+		return s.m.SymSum()
+	case "∫":
+		return s.m.SymIntegral()
+	case "∂":
+		return s.m.SymPartial()
+	case "→":
+		return s.m.SymRightArrow()
+	case "×":
+		return s.m.SymTimes()
+	case "·", "⋅":
+		return s.m.SymDot()
+	case "≤", "≦":
+		return s.m.SymLessOrEqual()
+	case "≥", "≧":
+		return s.m.SymGreaterOrEqual()
+	case "≠":
+		return s.m.SymNotEqual()
+	case "±":
+		return s.m.SymPlusMinus()
+	case "≈":
+		return s.m.SymApproximately()
+	case "∈":
+		return s.m.SymElementOf()
+	case "∏":
+		return s.m.SymProduct()
+	case "∇":
+		return s.m.SymNabla()
+	case "√":
+		return s.m.SymSquareRootSign()
 	}
 	if f, ok := symbolNames[text]; ok {
 		return f(s.m)
@@ -525,18 +643,23 @@ func numberAt(parts []display.AltPart, i int) string {
 	if !isDigitPart(parts, i+1) && !(i+2 < len(parts) && parts[i+1].Node.Kind == display.AltKindGlyph && parts[i+1].Node.Text == "." && isDigitPart(parts, i+2)) {
 		return parts[i].Node.Text
 	}
-	var b strings.Builder
+	// Pre-scan exact length to allocate once.
+	end := i
 	point := false
-	for k := i; k < len(parts); k++ {
-		switch {
-		case isDigitPart(parts, k):
-			b.WriteByte(parts[k].Node.Text[0])
-		case !point && parts[k].Node.Kind == display.AltKindGlyph && parts[k].Node.Text == "." && isDigitPart(parts, k+1):
+	for end < len(parts) {
+		if isDigitPart(parts, end) {
+			end++
+		} else if !point && parts[end].Node.Kind == display.AltKindGlyph && parts[end].Node.Text == "." && isDigitPart(parts, end+1) {
 			point = true
-			b.WriteByte('.')
-		default:
-			return b.String()
+			end++
+		} else {
+			break
 		}
+	}
+	var b strings.Builder
+	b.Grow(end - i)
+	for k := i; k < end; k++ {
+		b.WriteByte(parts[k].Node.Text[0])
 	}
 	return b.String()
 }
@@ -702,65 +825,93 @@ var symbolNames = map[string]func(locales.Messages) string{
 	"∅": locales.Messages.SymEmptySet,
 }
 
-// operatorName says n by name if it is a named operator: one, as sin, or a row of them TeX writes in two words, as lim inf.
-func operatorName(m locales.Messages, n *display.AltNode) (string, bool) {
-	switch n.Kind {
-	case display.AltKindOperator:
-		if f, ok := operatorNames[n.Text]; ok {
-			return f(m), true
+// operatorNameOp says an operator node's text by name if it is a named operator.
+func operatorNameOp(m locales.Messages, text string) (string, bool) {
+	switch text {
+	case "sin":
+		return m.OpSin(), true
+	case "cos":
+		return m.OpCos(), true
+	case "tan":
+		return m.OpTan(), true
+	case "log":
+		return m.OpLog(), true
+	case "ln":
+		return m.OpLn(), true
+	case "exp":
+		return m.OpExp(), true
+	case "lim":
+		return m.OpLim(), true
+	case "max":
+		return m.OpMax(), true
+	case "min":
+		return m.OpMin(), true
+	case "sup":
+		return m.OpSup(), true
+	case "inf":
+		return m.OpInf(), true
+	case "det":
+		return m.OpDet(), true
+	case "liminf":
+		return m.OpLiminf(), true
+	case "limsup":
+		return m.OpLimsup(), true
+	}
+	if f, ok := operatorNames[text]; ok {
+		return f(m), true
+	}
+	// Untie writes some names with a thin space, as lim inf and arg max.
+	var buf [32]byte
+	out := buf[:0]
+	hasSpace := false
+	for _, r := range text {
+		if unicode.IsSpace(r) {
+			hasSpace = true
+			continue
 		}
-		// Untie writes some names with a thin space, as lim inf and arg max.
-		var buf [32]byte
-		out := buf[:0]
-		hasSpace := false
-		for _, r := range n.Text {
-			if unicode.IsSpace(r) {
-				hasSpace = true
-				continue
-			}
-			out = utf8.AppendRune(out, r)
-		}
-		if !hasSpace {
-			return "", false
-		}
-		if f, ok := operatorNames[string(out)]; ok {
-			return f(m), true
-		}
-		return "", false
-	case display.AltKindRow:
-		words := 0
-		for i := range n.Parts {
-			switch n.Parts[i].Node.Kind {
-			case display.AltKindOperator:
-				words++
-			case display.AltKindSpace:
-			default:
-				return "", false
-			}
-		}
-		if words < 2 {
-			return "", false
-		}
-		var buf [32]byte
-		out := buf[:0]
-		for i := range n.Parts {
-			p := &n.Parts[i].Node
-			if p.Kind != display.AltKindOperator {
-				continue
-			}
-			for _, r := range p.Text {
-				if !unicode.IsSpace(r) {
-					out = utf8.AppendRune(out, r)
-				}
-			}
-		}
-		if f, ok := operatorNames[string(out)]; ok {
-			return f(m), true
-		}
-		return "", false
-	default:
+		out = utf8.AppendRune(out, r)
+	}
+	if !hasSpace {
 		return "", false
 	}
+	if f, ok := operatorNames[string(out)]; ok {
+		return f(m), true
+	}
+	return "", false
+}
+
+// operatorNameRow says a row of operator words (e.g. lim inf) by name.
+func operatorNameRow(m locales.Messages, n *display.AltNode) (string, bool) {
+	words := 0
+	for i := range n.Parts {
+		switch n.Parts[i].Node.Kind {
+		case display.AltKindOperator:
+			words++
+		case display.AltKindSpace:
+		default:
+			return "", false
+		}
+	}
+	if words < 2 {
+		return "", false
+	}
+	var buf [32]byte
+	out := buf[:0]
+	for i := range n.Parts {
+		p := &n.Parts[i].Node
+		if p.Kind != display.AltKindOperator {
+			continue
+		}
+		for _, r := range p.Text {
+			if !unicode.IsSpace(r) {
+				out = utf8.AppendRune(out, r)
+			}
+		}
+	}
+	if f, ok := operatorNames[string(out)]; ok {
+		return f(m), true
+	}
+	return "", false
 }
 
 // operatorNames name the operators a formula says by name, as sin's sine, with the other spellings Untie knows of the same ones, as tg's tangent.

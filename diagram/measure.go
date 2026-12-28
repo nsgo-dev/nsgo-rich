@@ -24,20 +24,29 @@ type measureKey struct {
 // maxMeasured is how many widths a measurer keeps before it lets them all go.
 const maxMeasured = 8192
 
-func newMeasurer(cx *core.Scope) *measurer { return &measurer{cx: cx, m: map[measureKey]float64{}} }
+func newMeasurer(cx *core.Scope) *measurer { return &measurer{cx: cx} }
 
 // Width implements text.Measurer: how wide s is set in face f at size, which limu has already made smaller for a Sub or Sup span.
 func (m *measurer) Width(s string, size float64, f text.Face) float64 {
+	if s == "" {
+		return 0
+	}
 	key := measureKey{s: s, size: size, face: f}
 	m.mu.Lock()
-	w, ok := m.m[key]
+	var w float64
+	var ok bool
+	if m.m != nil {
+		w, ok = m.m[key]
+	}
 	m.mu.Unlock()
 	if ok {
 		return w
 	}
 	w = float64(m.cx.MeasureText(s, font(size, f)).Width)
 	m.mu.Lock()
-	if len(m.m) >= maxMeasured {
+	if m.m == nil {
+		m.m = make(map[measureKey]float64, 32)
+	} else if len(m.m) >= maxMeasured {
 		clear(m.m)
 	}
 	m.m[key] = w

@@ -44,3 +44,32 @@ func TestCustomThemeRadiusOverridesCompiledDefault(t *testing.T) {
 		t.Fatalf("custom theme radius did not override default compiled path: default=%v custom=%v", defR, custR)
 	}
 }
+
+func TestPaintResolvedThemeCacheUpdatesOnThemeAndDarkSwitch(t *testing.T) {
+	var theme *core.Signal[*Theme]
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		theme = core.NewSignal[*Theme](cx, nil)
+		return View{TestID: "d", Source: "flowchart LR\n A[Box] --> B(Rounded)", ThemeFunc: theme.Get}
+	}, nsgotest.Environment(core.Environment{Dark: false}))
+	lightFills := fills(app.Find("id:d"))
+
+	app.SetEnvironment(core.Environment{Dark: true})
+	darkFills := fills(app.Find("id:d"))
+	if slices.Equal(lightFills, darkFills) {
+		t.Fatalf("dark switch kept light fills: %v", darkFills)
+	}
+
+	customColor := core.RGB(0x663399)
+	app.Post(func() { theme.Set(&Theme{Surface: customColor, Radius: 12}) })
+	app.Settle()
+	if !slices.Contains(fills(app.Find("id:d")), customColor) {
+		t.Fatalf("custom theme surface color %#x missing from fills %v", customColor, fills(app.Find("id:d")))
+	}
+
+	app.SetEnvironment(core.Environment{Dark: false})
+	app.Post(func() { theme.Set(nil) })
+	app.Settle()
+	if got := fills(app.Find("id:d")); !slices.Equal(got, lightFills) {
+		t.Fatalf("restored light fills = %v, want %v", got, lightFills)
+	}
+}
