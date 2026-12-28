@@ -24,7 +24,7 @@ func scoped(t *testing.T, do func(cx *core.Scope)) {
 
 func TestSVGStandsAlone(t *testing.T) {
 	scoped(t, func(cx *core.Scope) {
-		theme := &Theme{Background: core.Hex(0x102030), Text: core.Hex(0xfafbfc)}
+		theme := &Theme{Background: core.RGB(0x102030), Text: core.RGB(0xfafbfc)}
 		out, err := View{Source: exported, ThemeFunc: func() *Theme { return theme }}.SVG(cx)
 		if err != nil {
 			t.Fatal(err)
@@ -70,7 +70,7 @@ func TestSVGStandsAlone(t *testing.T) {
 
 func TestDrawingIsTheDiagramOnItsBackground(t *testing.T) {
 	scoped(t, func(cx *core.Scope) {
-		v := View{Source: exported, FontSize: 14, Theme: &Theme{Background: core.Hex(0x102030)}}
+		v := View{Source: exported, FontSize: 14, Theme: &Theme{Background: core.RGB(0x102030)}}
 		d, size, err := v.Drawing(cx)
 		if err != nil {
 			t.Fatal(err)
