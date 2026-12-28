@@ -54,7 +54,7 @@ ui.TextView{Markdown: source, Plugins: []textview.Plugin{themedDiagram}}
 
 - A change of palette or appearance recolors the diagram in place.
 - Fields left zero keep the default look, so a theme may set one color.
-- For fixed colors, set `Theme` instead. Set only one of the two.
+- For fixed colors, or semantic ones such as `core.ColorAccent`, set `Theme` instead. Set only one of the two.
 
 The diagram leaves the canvas clear. Set `Theme.Background` to `core.Transparent` to keep the patches behind edge labels clear too. Labels and lines on fills then use the appearance's default background where they would use the theme's, so they stay visible.
 
