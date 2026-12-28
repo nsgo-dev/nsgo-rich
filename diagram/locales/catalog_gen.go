@@ -82,17 +82,15 @@ var keyOfText = [numTexts]string{
 	"diagram",
 }
 
-// textsEn are the messages without arguments in en.
-var textsEn = i18n.NewTexts("Diagram",
-	[]uint16{
-		7,
-	})
+// textsEn are the messages without arguments in en, one a line.
+var textsEn = i18n.NewTextLines(`
+Diagram
+`)
 
-// textsZhHans are the messages without arguments in zh-Hans.
-var textsZhHans = i18n.NewTexts("图表",
-	[]uint16{
-		6,
-	})
+// textsZhHans are the messages without arguments in zh-Hans, one a line.
+var textsZhHans = i18n.NewTextLines(`
+图表
+`)
 
 // texts returns the messages without arguments in lang, nil for a
 // language the catalog lacks.
