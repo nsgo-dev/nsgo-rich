@@ -122,3 +122,57 @@ func TestExportSaysWhyItFails(t *testing.T) {
 		}
 	})
 }
+
+// A file holds literal colors, those the palette gives semantic ones as it is made, and making it subscribes its caller to nothing.
+func TestExportResolvesSemanticColors(t *testing.T) {
+	palette := core.DefaultTheme()
+	palette.Light.Surface, palette.Light.Accent = core.RGB(0x123456), core.RGB(0xaa5500)
+	v := View{Source: "flowchart LR\n A[Example]", Theme: &Theme{Background: core.ColorSurface, Surface: core.ColorAccent.WithAlpha(0.5)}}
+	runs := 0
+	var out string
+	var ops []core.DrawOp
+	var root *core.Scope
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		root = cx
+		cx.SetTheme(palette)
+		cx.Effect(func() {
+			runs++
+			var err error
+			if out, err = v.SVG(cx); err != nil {
+				t.Error(err)
+			}
+			d, _, err := v.Drawing(cx)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			ops = d.Ops
+		})
+		return core.View{}
+	}, nsgotest.Environment(core.Environment{Dark: false}))
+	for _, want := range []string{`fill="#123456"`, `fill="#aa5500" fill-opacity="0.5"`} {
+		if !strings.Contains(out, want) {
+			t.Errorf("no %q in\n%s", want, out)
+		}
+	}
+	drawn := map[core.Color]bool{}
+	for _, op := range ops {
+		if op.Kind == core.DrawFillColor || op.Kind == core.DrawStrokeColor {
+			drawn[op.Color] = true
+			if op.Color.IsDeferred() {
+				t.Errorf("the drawing holds the unresolved color %#x", op.Color)
+			}
+		}
+	}
+	for _, want := range []core.Color{palette.Light.Surface, palette.Light.Accent.WithAlpha(0.5)} {
+		if !drawn[want] {
+			t.Errorf("the drawing lacks %#x: %v", want, drawn)
+		}
+	}
+	before := runs
+	app.Post(func() { root.SetTheme(core.DefaultTheme()) })
+	app.Settle()
+	if runs != before {
+		t.Errorf("a new palette ran the export's caller again: %d runs, then %d", before, runs)
+	}
+}
