@@ -4,6 +4,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/firede/limu/layout"
 	"github.com/firede/limu/scene"
@@ -32,37 +33,43 @@ type svgLayoutKey struct {
 	noLinks, noImages bool
 }
 
+type cachedSVG struct {
+	theme style.Theme
+	out   string
+}
+
 type svgLayoutEntry struct {
-	scene *scene.Scene
-	err   error
+	scene    *scene.Scene
+	err      error
+	rendered [2]atomic.Pointer[cachedSVG]
 }
 
 var svgLayouts = struct {
 	sync.RWMutex
-	m map[svgLayoutKey]svgLayoutEntry
-}{m: map[svgLayoutKey]svgLayoutEntry{}}
+	m map[svgLayoutKey]*svgLayoutEntry
+}{m: map[svgLayoutKey]*svgLayoutEntry{}}
 
-func layoutSVGScene(source string, size float64, noLinks, noImages bool) (*scene.Scene, error) {
+func layoutSVGScene(source string, size float64, noLinks, noImages bool) *svgLayoutEntry {
 	key := svgLayoutKey{source: source, size: size, noLinks: noLinks, noImages: noImages}
 	svgLayouts.RLock()
 	e, ok := svgLayouts.m[key]
 	svgLayouts.RUnlock()
 	if ok {
-		return e.scene, e.err
+		return e
 	}
 	d, err := parseSource(source)
 	var sc *scene.Scene
 	if err == nil {
 		sc, err = d.Layout(&layout.Options{Measurer: text.Arial, FontSize: size, NoLinks: noLinks, NoImages: noImages})
 	}
-	e = svgLayoutEntry{scene: sc, err: err}
+	e = &svgLayoutEntry{scene: sc, err: err}
 	svgLayouts.Lock()
 	if len(svgLayouts.m) >= maxLayouts {
 		clear(svgLayouts.m)
 	}
 	svgLayouts.m[key] = e
 	svgLayouts.Unlock()
-	return sc, err
+	return e
 }
 
 // SVG returns the diagram as an SVG document to save or share, at its natural size, in v's colors over their background. It follows neither the user's text size nor v.Style. Its labels are set in Arial, or a font as wide, so that they fit where the platform's font is missing. Icons are left out.
@@ -71,13 +78,30 @@ func (v View) SVG(cx *core.Scope) (string, error) {
 	if source == "" {
 		return "", errEmpty
 	}
-	sc, err := layoutSVGScene(source, size, v.NoLinks, v.NoImages)
-	if err != nil {
-		return "", err
+	e := layoutSVGScene(source, size, v.NoLinks, v.NoImages)
+	if e.err != nil {
+		return "", e.err
 	}
-	var buf style.Theme
-	th := theme.resolveUntracked(cx, &buf, core.Untracked(cx, cx.Env().Dark))
-	out := svg.Render(sc, &svg.Options{Look: style.Look{Theme: th}, Literal: true, FontFamily: svgFamily, MonoFamily: svgMonoFamily})
+	dark := core.Untracked(cx, cx.Env().Dark)
+	var th *style.Theme
+	if theme == nil {
+		if dark {
+			th = &defaultDarkTheme
+		} else {
+			th = &defaultLightTheme
+		}
+	} else {
+		var buf style.Theme
+		th = theme.resolveUntracked(cx, &buf, dark)
+	}
+	slot := 0
+	if dark {
+		slot = 1
+	}
+	if cur := e.rendered[slot].Load(); cur != nil && cur.theme == *th {
+		return cur.out, nil
+	}
+	out := svg.Render(e.scene, &svg.Options{Look: style.Look{Theme: th}, Literal: true, FontFamily: svgFamily, MonoFamily: svgMonoFamily})
 	head, body, _ := strings.Cut(out, ">")
 	var b strings.Builder
 	b.Grow(len(out) + 64)
@@ -86,7 +110,9 @@ func (v View) SVG(cx *core.Scope) (string, error) {
 	b.WriteString(th.Bg.String())
 	b.WriteString(`"/>`)
 	_, _ = svgFontReplacer.WriteString(&b, body)
-	return b.String(), nil
+	res := b.String()
+	e.rendered[slot].Store(&cachedSVG{theme: *th, out: res})
+	return res, nil
 }
 
 // Drawing returns the diagram as v draws it, at its natural size and over its background, and that size. An app makes a picture of it with Scope.RenderDrawing. It does not follow the user's text size or v.Style. Pictures the diagram loads and fits to their room are left out, as their own size is not known here.
@@ -95,26 +121,34 @@ func (v View) Drawing(cx *core.Scope) (*core.Drawing, core.Size, error) {
 	if source == "" {
 		return nil, core.Size{}, errEmpty
 	}
-	m := newMeasurer(cx)
 	icons, key := snapshotIcons(v.Icons)
-	l := v.lay(source, size, 0, m, icons, key)
+	l, m := v.layLazy(cx, source, size, 0, nil, icons, key)
 	if l.err != nil {
 		return nil, core.Size{}, l.err
 	}
 	dark := core.Untracked(cx, cx.Env().Dark)
-	var buf style.Theme
-	th := theme.resolveUntracked(cx, &buf, dark)
+	var th *style.Theme
+	if theme == nil {
+		if dark {
+			th = &defaultDarkTheme
+		} else {
+			th = &defaultLightTheme
+		}
+	} else {
+		var buf style.Theme
+		th = theme.resolveUntracked(cx, &buf, dark)
+	}
 	full := core.Size{Width: core.Points(l.scene.Width), Height: core.Points(l.scene.Height)}
 	d := cx.NewDrawing()
 	if l.compiled != nil {
 		l.compiled.init(l.scene)
-		if l.compiled.estOps > 0 {
-			d.Ops = slices.Grow(d.Ops, l.compiled.estOps+2)
+		if need := l.compiled.opsCapacity(); need > 0 {
+			d.Ops = slices.Grow(d.Ops, need+4)
 		}
 	}
 	bg := color(th.Bg, 1)
-	d.SetFillColor(bg).FillRect(0, 0, float32(full.Width), float32(full.Height))
-	paintTheme(d, l.scene, l.compiled, th, dark, m, icons, nil, bg, true)
+	d.SetFillColor(bg).BeginPath().Rect(0, 0, float32(full.Width), float32(full.Height)).Fill()
+	paintTheme(cx, d, l.scene, l.compiled, th, dark, m, icons, nil, bg, true)
 	return d, full, nil
 }
 
@@ -135,6 +169,12 @@ func (v View) exported() (string, float64, *Theme) {
 
 // resolveUntracked is resolveInto for a file, which holds the colors shown now: the caller does not run again when the palette changes.
 func (t *Theme) resolveUntracked(cx *core.Scope, dst *style.Theme, dark bool) (th *style.Theme) {
+	if t == nil {
+		if dark {
+			return &defaultDarkTheme
+		}
+		return &defaultLightTheme
+	}
 	cx.Untrack(func() { th = t.resolveInto(cx, dst, dark) })
 	return th
 }

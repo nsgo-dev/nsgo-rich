@@ -59,6 +59,68 @@ func replaySystemText(root *ir.Formula, missingRuns []untie.MissingFallback, lan
 	})
 }
 
+// maxNodeID scans an IR subtree for its largest assigned NodeID without
+// allocating child slices or cycle-tracking maps.
+func maxNodeID(n ir.Node) identity.NodeID {
+	if n == nil {
+		return 0
+	}
+	best := n.NodeBase().NodeID
+	switch n := n.(type) {
+	case *ir.Row:
+		for _, c := range n.Items {
+			best = max(best, maxNodeID(c))
+		}
+	case *ir.Fraction:
+		best = max(best, maxNodeID(n.Numerator), maxNodeID(n.Denominator))
+	case *ir.Radical:
+		best = max(best, maxNodeID(n.Radicand), maxNodeID(n.Index))
+	case *ir.Scripts:
+		best = max(best,
+			maxNodeID(n.BaseItem),
+			maxNodeID(n.Top), maxNodeID(n.Bottom),
+			maxNodeID(n.TopLeft), maxNodeID(n.BottomLeft),
+			maxNodeID(n.TopRight), maxNodeID(n.BottomRight),
+		)
+	case *ir.Fenced:
+		best = max(best, maxNodeID(n.Open), maxNodeID(n.Close))
+		for _, c := range n.Body {
+			best = max(best, maxNodeID(c))
+		}
+	case *ir.Accent:
+		best = max(best, maxNodeID(n.Body), maxNodeID(n.Accent))
+	case *ir.Line:
+		best = max(best, maxNodeID(n.Body))
+	case *ir.Cancel:
+		best = max(best, maxNodeID(n.Body))
+	case *ir.Style:
+		best = max(best, maxNodeID(n.Body))
+	case *ir.Overlay:
+		best = max(best, maxNodeID(n.Body))
+	case *ir.Raise:
+		best = max(best, maxNodeID(n.Body))
+	case *ir.Color:
+		best = max(best, maxNodeID(n.Body))
+	case *ir.Box:
+		best = max(best, maxNodeID(n.Body))
+	case *ir.Phantom:
+		best = max(best, maxNodeID(n.Body))
+	case *ir.Table:
+		for i := range n.Rows {
+			for _, c := range n.Rows[i].Cells {
+				best = max(best, maxNodeID(c))
+			}
+		}
+	case *ir.Multiline:
+		for i := range n.Rows {
+			for _, c := range n.Rows[i] {
+				best = max(best, maxNodeID(c))
+			}
+		}
+	}
+	return best
+}
+
 // rewriteSystemText replaces each IR text run overlapping missing with a filled
 // positioning marker sized by measure, returning the native text runs keyed by
 // their assigned marker identity. Both the main thread and the browser worker
@@ -66,11 +128,10 @@ func replaySystemText(root *ir.Formula, missingRuns []untie.MissingFallback, lan
 func rewriteSystemText(root *ir.Formula, missingRuns []untie.MissingFallback, language string, measure func(string, core.Font) core.TextMetrics) map[identity.NodeID]systemRun {
 	texts := make(map[identity.NodeID]systemRun, len(missingRuns))
 	// Parsed nodes have no assigned identities. Reserve our marker identities above any existing one so this also stays valid if the parser adds them.
-	var next identity.NodeID
-	_ = ir.WalkFormula(root, untie.Limits{}, func(n ir.Node) bool {
-		next = max(next, n.NodeBase().NodeID)
-		return true
-	})
+	next := maxNodeID(root.Root)
+	for i := range root.Tags {
+		next = max(next, maxNodeID(root.Tags[i].Body))
+	}
 	var rewrite func(ir.Node, ir.Variant, ir.Paint) ir.Node
 	rewrite = func(n ir.Node, variant ir.Variant, paint ir.Paint) ir.Node {
 		if n == nil {

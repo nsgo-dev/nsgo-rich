@@ -148,8 +148,10 @@ type layout struct {
 	// description is what assistive technology reads, nil when the formula has none.
 	description *display.AltDescription
 	// speech caches the spoken description for the most recently queried locale.
-	speech atomic.Pointer[cachedSpeech]
-	runs   []paintRun
+	speech   atomic.Pointer[cachedSpeech]
+	runs     []paintRun
+	estOps   int
+	hasRules bool
 	// copy caches the formula's clipboard representations across mounts and font-load upgrades.
 	copy *cachedCopy
 	// textExpr is retained only when a platform must supply missing text runs.
@@ -189,11 +191,12 @@ func (l *layout) clipboard() *core.ClipboardItem {
 
 // paintRun is a glyph path, a rule or one system text run, filled in one paint. Rules keep their snapping axis until drawing knows the final font size and display density.
 type paintRun struct {
-	paint display.Paint
-	path  *core.Path
-	rect  untie.Rect
-	snap  display.SnapAxis
-	text  *systemRun
+	paint  display.Paint
+	ops    []core.DrawOp
+	rect   untie.Rect
+	snap   display.SnapAxis
+	isRule bool
+	text   *systemRun
 }
 
 func (r *paintRun) draw(d *core.Drawing, grid display.PixelGrid) {
@@ -206,12 +209,17 @@ func (r *paintRun) draw(d *core.Drawing, grid display.PixelGrid) {
 		d.Restore()
 		return
 	}
-	if r.path != nil {
-		d.FillPath(r.path, core.NonZero)
+	if !r.isRule {
+		if len(r.ops) == 0 {
+			return
+		}
+		d.BeginPath()
+		d.Ops = append(d.Ops, r.ops...)
+		d.Fill()
 		return
 	}
 	b := grid.SnapRect(r.rect, r.snap)
-	d.FillRect(b.X, b.Y, b.Width, b.Height)
+	d.BeginPath().Rect(b.X, b.Y, b.Width, b.Height).Fill()
 }
 
 // parsed returns the layout of key with its description, its shapes made once the renderer's fonts have loaded and draw is set.
@@ -316,7 +324,6 @@ func (l *layout) drawBox(box *untie.Box, texts map[identity.NodeID]systemRun) {
 	hasTexts := len(texts) > 0
 	paths := box.Paths
 	runCount := 0
-	glyphRunCount := 0
 	totalSegs := 0
 	var prevPaint display.Paint
 	inGlyphRun := false
@@ -329,7 +336,6 @@ func (l *layout) drawBox(box *untie.Box, texts map[identity.NodeID]systemRun) {
 			}
 			if !inGlyphRun || prevPaint != item.Paint {
 				runCount++
-				glyphRunCount++
 				prevPaint = item.Paint
 				inGlyphRun = true
 			}
@@ -339,12 +345,20 @@ func (l *layout) drawBox(box *untie.Box, texts map[identity.NodeID]systemRun) {
 		}
 	}
 	l.runs = make([]paintRun, 0, runCount)
-	var pathSlab []core.Path
-	if glyphRunCount > 0 {
-		pathSlab = make([]core.Path, glyphRunCount)
+	l.hasRules = false
+	var opsSlab []core.DrawOp
+	if totalSegs > 0 {
+		opsSlab = make([]core.DrawOp, totalSegs)
 	}
-	pathIdx := 0
+	opIdx := 0
+	runOpStart := 0
 	var run *paintRun
+	finishRun := func() {
+		if run != nil {
+			run.ops = opsSlab[runOpStart:opIdx:opIdx]
+			run = nil
+		}
+	}
 	for i := range box.Items {
 		item := &box.Items[i]
 		switch item.Kind {
@@ -354,29 +368,11 @@ func (l *layout) drawBox(box *untie.Box, texts map[identity.NodeID]systemRun) {
 				return
 			}
 			if run == nil || run.paint != item.Paint {
-				segCount := totalSegs
-				if glyphRunCount > 1 {
-					segCount = 0
-					for j := i; j < len(box.Items); j++ {
-						it := &box.Items[j]
-						if it.Kind == display.ItemGlyphRef {
-							continue
-						}
-						if it.Kind != display.ItemGlyphPath || it.Paint != item.Paint {
-							break
-						}
-						if it.PathIndex >= 0 && it.PathIndex < len(paths) {
-							segCount += len(paths[it.PathIndex].Segments)
-						}
-					}
-				}
-				cp := &pathSlab[pathIdx]
-				pathIdx++
-				cp.Grow(segCount)
-				l.runs = append(l.runs, paintRun{paint: item.Paint, path: cp})
+				finishRun()
+				runOpStart = opIdx
+				l.runs = append(l.runs, paintRun{paint: item.Paint})
 				run = &l.runs[len(l.runs)-1]
 			}
-			p := run.path
 			ox := (item.At.X - bx) * invRef
 			oy := (item.At.Y - by) * invRef
 			s := item.Em * invRef
@@ -385,35 +381,43 @@ func (l *layout) drawBox(box *untie.Box, texts map[identity.NodeID]systemRun) {
 				seg := &segs[j]
 				switch seg.Op {
 				case untie.SegMoveTo:
-					p.MoveTo(ox+seg.Points[0].X*s, oy+seg.Points[0].Y*s)
+					opsSlab[opIdx] = core.DrawOp{Kind: core.DrawMoveTo, X: ox + seg.Points[0].X*s, Y: oy + seg.Points[0].Y*s}
+					opIdx++
 				case untie.SegLineTo:
-					p.LineTo(ox+seg.Points[0].X*s, oy+seg.Points[0].Y*s)
+					opsSlab[opIdx] = core.DrawOp{Kind: core.DrawLineTo, X: ox + seg.Points[0].X*s, Y: oy + seg.Points[0].Y*s}
+					opIdx++
 				case untie.SegQuadTo:
-					p.QuadTo(
-						ox+seg.Points[0].X*s, oy+seg.Points[0].Y*s,
-						ox+seg.Points[1].X*s, oy+seg.Points[1].Y*s,
-					)
+					opsSlab[opIdx] = core.DrawOp{
+						Kind: core.DrawQuadTo,
+						X1:   ox + seg.Points[0].X*s, Y1: oy + seg.Points[0].Y*s,
+						X: ox + seg.Points[1].X*s, Y: oy + seg.Points[1].Y*s,
+					}
+					opIdx++
 				case untie.SegCubeTo:
-					p.CubicTo(
-						ox+seg.Points[0].X*s, oy+seg.Points[0].Y*s,
-						ox+seg.Points[1].X*s, oy+seg.Points[1].Y*s,
-						ox+seg.Points[2].X*s, oy+seg.Points[2].Y*s,
-					)
+					opsSlab[opIdx] = core.DrawOp{
+						Kind: core.DrawCubicTo,
+						X1:   ox + seg.Points[0].X*s, Y1: oy + seg.Points[0].Y*s,
+						X2: ox + seg.Points[1].X*s, Y2: oy + seg.Points[1].Y*s,
+						X: ox + seg.Points[2].X*s, Y: oy + seg.Points[2].Y*s,
+					}
+					opIdx++
 				case untie.SegClose:
-					p.ClosePath()
+					opsSlab[opIdx] = core.DrawOp{Kind: core.DrawClosePath}
+					opIdx++
 				}
 			}
 		case display.ItemRule:
+			finishRun()
 			if hasTexts {
 				if text, ok := texts[item.NodeID]; ok {
 					x, y := (item.Rect.X-bx)*invRef, (item.Rect.Y-by)*invRef
 					text.scale = item.Rect.Height / (text.metrics.Ascent + text.metrics.Descent)
 					text.x, text.y = x, y+text.metrics.Ascent*text.scale*invRef
 					l.runs = append(l.runs, paintRun{paint: item.Paint, text: &text})
-					run = nil
 					continue
 				}
 			}
+			l.hasRules = true
 			l.runs = append(l.runs, paintRun{
 				paint: item.Paint,
 				rect: untie.Rect{
@@ -422,9 +426,9 @@ func (l *layout) drawBox(box *untie.Box, texts map[identity.NodeID]systemRun) {
 					Width:  item.Rect.Width * invRef,
 					Height: item.Rect.Height * invRef,
 				},
-				snap: item.Snap,
+				snap:   item.Snap,
+				isRule: true,
 			})
-			run = nil
 		case display.ItemGlyphRef:
 			continue
 		default:
@@ -432,4 +436,6 @@ func (l *layout) drawBox(box *untie.Box, texts map[identity.NodeID]systemRun) {
 			return
 		}
 	}
+	finishRun()
+	l.estOps = opIdx + len(l.runs)*4 + 2
 }
