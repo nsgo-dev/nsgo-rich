@@ -77,6 +77,11 @@ func TestSVGStandsAlone(t *testing.T) {
 		if !strings.Contains(outA, `fill="#112233"`) || !strings.Contains(outB, `fill="#445566"`) || outA == outB {
 			t.Errorf("themed SVG exports did not preserve distinct backgrounds")
 		}
+		// Repeated calls with identical theme return identical cached SVG output.
+		outB2, err := View{Source: exported, Theme: &Theme{Background: core.RGB(0x445566)}}.SVG(cx)
+		if err != nil || outB2 != outB {
+			t.Errorf("cached SVG export mismatch: err=%v equal=%v", err, outB2 == outB)
+		}
 	})
 }
 

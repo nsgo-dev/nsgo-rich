@@ -3,7 +3,6 @@
 package formula
 
 import (
-	"encoding/json"
 	"os"
 	"runtime"
 	"sync/atomic"
@@ -14,6 +13,7 @@ import (
 	"github.com/nsgo-dev/nsgo/base/textview"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
+	"github.com/segmentio/encoding/json"
 )
 
 // TestWatchFormulaMemory is an opt-in runtime probe, not a device memory budget.

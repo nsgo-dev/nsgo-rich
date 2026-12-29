@@ -25,7 +25,7 @@ func TestFormulaRuleNativePixels(t *testing.T) {
 			for _, ratio := range []float32{1, 1.5, 2, 3} {
 				t.Run(fmt.Sprintf("%s/%gpt/%gx", source, fontSize, ratio), func(t *testing.T) {
 					for _, run := range l.runs {
-						if run.path != nil {
+						if !run.isRule {
 							continue
 						}
 						var control *image.RGBA

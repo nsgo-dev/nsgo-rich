@@ -377,7 +377,7 @@ func TestDrawBoxPreservesMultiPaintRunsAndBounds(t *testing.T) {
 	}
 	pathRuns, ruleRuns := 0, 0
 	for i := range l.runs {
-		if l.runs[i].path != nil {
+		if !l.runs[i].isRule && l.runs[i].text == nil {
 			pathRuns++
 		} else {
 			ruleRuns++

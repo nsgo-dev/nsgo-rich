@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"math"
+	"slices"
 
 	"github.com/caelyreth/untie"
 	"github.com/caelyreth/untie/display"
@@ -368,8 +369,14 @@ func (v View) Render(cx *core.Scope) core.Node {
 }
 
 func paintRuns(d *core.Drawing, cx *core.Scope, l *layout, size core.Size, streaming bool, streamingFunc func() bool, errorColor core.Color) {
+	if l.estOps > 0 && cap(d.Ops)-len(d.Ops) < l.estOps {
+		d.Ops = slices.Grow(d.Ops, l.estOps)
+	}
 	scale := float32(size.Height) / (l.em.Ascent + l.em.Descent)
-	grid := display.PixelGrid{Scale: scale, PixelRatio: cx.Env().PixelRatio()}
+	var grid display.PixelGrid
+	if l.hasRules {
+		grid = display.PixelGrid{Scale: scale, PixelRatio: cx.Env().PixelRatio()}
+	}
 	d.Scale(scale, scale)
 	hideErrors := streaming
 	if streamingFunc != nil {

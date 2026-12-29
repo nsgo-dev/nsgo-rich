@@ -41,7 +41,7 @@ func TestViewRulesFollowFontAndDensity(t *testing.T) {
 						// Untie deliberately leaves rules thicker than three pixels alone.
 						var original paintRun
 						for _, run := range l.runs {
-							if run.path == nil {
+							if run.isRule {
 								original = run
 							}
 						}
@@ -73,7 +73,7 @@ func TestRuleGridLeavesGlyphsAndRuleLengthAlone(t *testing.T) {
 		a, b := core.NewDrawing(nil), core.NewDrawing(nil)
 		run.draw(a, display.PixelGrid{})
 		run.draw(b, display.PixelGrid{Scale: 13, PixelRatio: 1.5})
-		if run.path != nil {
+		if !run.isRule {
 			glyphs++
 			if !reflect.DeepEqual(a.Ops, b.Ops) {
 				t.Error("snapping changed a glyph path")
