@@ -8,6 +8,7 @@ require (
 	github.com/firede/limu v0.5.2
 	github.com/nsgo-dev/nsgo v0.7.1-nightly.20261227.0.20261227075928-69d95c8b92f0
 	github.com/nsgo-dev/nsgo-tsx v0.2.1-0.20261226152632-eb8bfca15460
+	github.com/segmentio/encoding v0.5.4
 	golang.org/x/image v0.49.0
 )
 
@@ -31,7 +32,6 @@ require (
 	github.com/makiuchi-d/gozxing v0.1.1 // indirect
 	github.com/modelcontextprotocol/go-sdk v1.9.1 // indirect
 	github.com/segmentio/asm v1.2.1 // indirect
-	github.com/segmentio/encoding v0.5.4 // indirect
 	github.com/sergi/go-diff v1.4.5 // indirect
 	github.com/yosida95/uritemplate/v3 v3.0.2 // indirect
 	github.com/yuin/goldmark v1.8.7 // indirect

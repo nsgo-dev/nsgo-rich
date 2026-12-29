@@ -109,6 +109,21 @@ func (s speaker) node(n *display.AltNode) string {
 				return name
 			}
 		}
+		if len(n.Parts) == 2 {
+			if number := numberAt(n.Parts, 0); len(number) == 2 {
+				return number
+			}
+			w0 := strings.TrimSpace(s.node(&n.Parts[0].Node))
+			w1 := strings.TrimSpace(s.node(&n.Parts[1].Node))
+			switch {
+			case w0 == "":
+				return w1
+			case w1 == "":
+				return w0
+			default:
+				return w0 + " " + w1
+			}
+		}
 		var partsBuf [16]string
 		words := partsBuf[:0]
 		total := 0
@@ -634,6 +649,18 @@ func isDigitPart(parts []display.AltPart, k int) bool {
 	return n.Kind == display.AltKindGlyph && len(n.Text) == 1 && n.Text[0] >= '0' && n.Text[0] <= '9' && n.Variant == ""
 }
 
+const twoDigitNumbers = "" +
+	"00010203040506070809" +
+	"10111213141516171819" +
+	"20212223242526272829" +
+	"30313233343536373839" +
+	"40414243444546474849" +
+	"50515253545556575859" +
+	"60616263646566676869" +
+	"70717273747576777879" +
+	"80818283848586878889" +
+	"90919293949596979899"
+
 // numberAt returns the number whose digits, one a part, start at parts[i]: digits with at most one decimal point between them; "" when parts[i] is no digit.
 func numberAt(parts []display.AltPart, i int) string {
 	if !isDigitPart(parts, i) {
@@ -643,7 +670,7 @@ func numberAt(parts []display.AltPart, i int) string {
 	if !isDigitPart(parts, i+1) && !(i+2 < len(parts) && parts[i+1].Node.Kind == display.AltKindGlyph && parts[i+1].Node.Text == "." && isDigitPart(parts, i+2)) {
 		return parts[i].Node.Text
 	}
-	// Pre-scan exact length to allocate once.
+	// Pre-scan exact length to allocate once (or zero-alloc for 2-digit integers).
 	end := i
 	point := false
 	for end < len(parts) {
@@ -655,6 +682,10 @@ func numberAt(parts []display.AltPart, i int) string {
 		} else {
 			break
 		}
+	}
+	if !point && end-i == 2 {
+		idx := (int(parts[i].Node.Text[0]-'0')*10 + int(parts[i+1].Node.Text[0]-'0')) * 2
+		return twoDigitNumbers[idx : idx+2]
 	}
 	var b strings.Builder
 	b.Grow(end - i)

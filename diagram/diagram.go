@@ -243,16 +243,27 @@ var errEmpty = errors.New("diagram: no source")
 
 // Render implements core.Node.
 func (v View) Render(cx *core.Scope) core.Node {
-	if v.SourceFunc == nil && v.Source == "" {
-		t := core.Text{Content: "", Class: v.ErrorClass, Style: v.ErrorStyle, TestID: v.TestID}
-		if v.Selectable {
-			t.Selectable = core.SelectableOn
+	if v.SourceFunc == nil {
+		if v.Source == "" {
+			t := core.Text{Content: "", Class: v.ErrorClass, Style: v.ErrorStyle, TestID: v.TestID}
+			if v.Selectable {
+				t.Selectable = core.SelectableOn
+			}
+			return t
 		}
-		return t
+		if _, err := parseSource(v.Source); err != nil {
+			t := core.Text{Content: v.Source, Class: v.ErrorClass, Style: v.ErrorStyle, TestID: v.TestID}
+			if v.Selectable {
+				t.Selectable = core.SelectableOn
+			}
+			return t
+		}
 	}
-	source := func() string { return v.Source }
-	if v.SourceFunc != nil {
-		source = core.NewMemo(cx, v.SourceFunc).Get
+	staticSource := v.Source
+	sourceFunc := v.SourceFunc
+	source := func() string { return staticSource }
+	if sourceFunc != nil {
+		source = core.NewMemo(cx, sourceFunc).Get
 	}
 	size := v.FontSize
 	if size <= 0 {
@@ -261,24 +272,36 @@ func (v View) Render(cx *core.Scope) core.Node {
 	m := newMeasurer(cx)
 	icons, iconKey := snapshotIcons(v.Icons)
 	env := cx.Env()
-	width := core.NewSignal(cx, core.Points(0))
 	viewport := textview.BlockWidth(cx)
+	var width *core.Signal[core.Points]
+	if viewport == nil {
+		width = core.NewSignal(cx, core.Points(0))
+	}
+	baseStyle := v.Style
+	styleFunc := v.StyleFunc
 	styles := func() core.Style {
-		s := v.Style
-		if v.StyleFunc != nil {
-			s = s.Merge(v.StyleFunc())
+		s := baseStyle
+		if styleFunc != nil {
+			s = s.Merge(styleFunc())
 		}
 		return s
 	}
-	layoutAt := func(width core.Points) laidOut {
+	noLinks, noImages := v.NoLinks, v.NoImages
+	layoutAt := func(w core.Points) laidOut {
 		src := source()
 		if src == "" {
 			return laidOut{err: errEmpty}
 		}
-		return v.lay(src, float64(size)*float64(env.FontScale()), float64(width), m, icons, iconKey)
+		return (View{NoLinks: noLinks, NoImages: noImages}).lay(src, float64(size)*float64(env.FontScale()), float64(w), m, icons, iconKey)
 	}
 	equal := func(a, b laidOut) bool { return a.scene == b.scene && a.err == b.err }
-	natural := core.NewMemoFunc(cx, func() laidOut { return layoutAt(0) }, equal)
+	var naturalMemo *core.Memo[laidOut]
+	naturalGet := func() laidOut {
+		if naturalMemo == nil {
+			naturalMemo = core.NewMemoFunc(cx, func() laidOut { return layoutAt(0) }, equal)
+		}
+		return naturalMemo.Get()
+	}
 	laid := core.NewMemoFunc(cx, func() laidOut {
 		if viewport != nil {
 			if available := viewport(); available > 0 {
@@ -297,6 +320,9 @@ func (v View) Render(cx *core.Scope) core.Node {
 				return layoutAt(max(0, w))
 			}
 		}
+		if width == nil {
+			width = core.NewSignal(cx, core.Points(0))
+		}
 		return layoutAt(max(0, width.Get()))
 	}, equal)
 	hasViewport := func() bool { return viewport != nil && viewport() > 0 }
@@ -304,26 +330,36 @@ func (v View) Render(cx *core.Scope) core.Node {
 		if laid.Get().err != nil {
 			return true
 		}
-		return !hasViewport() && natural.Get().err != nil
+		return !hasViewport() && naturalGet().err != nil
 	})
+	themeStatic := v.Theme
+	themeFunc := v.ThemeFunc
+	selectable := v.Selectable
+	onTextSelection := v.OnTextSelection
+	className := v.Class
+	ref := v.Ref
+	labelText := v.Label
+	errClass := v.ErrorClass
+	errStyle := v.ErrorStyle
+	testID := v.TestID
 	return core.Show{
 		When: failed.Get,
 		Then: func(cx *core.Scope) core.Node {
-			t := core.Text{ContentFunc: source, Class: v.ErrorClass, Style: v.ErrorStyle, TestID: v.TestID}
-			if v.Selectable {
+			t := core.Text{ContentFunc: source, Class: errClass, Style: errStyle, TestID: testID}
+			if selectable {
 				t.Selectable = core.SelectableOn
 			}
 			return t
 		},
 		Else: func(cx *core.Scope) core.Node {
 			var initial laidOut
-			if v.SourceFunc == nil {
+			if sourceFunc == nil {
 				cx.Untrack(func() { initial = laid.Get() })
 			}
-			needTooltips := v.SourceFunc != nil || initial.hasTooltips
-			needLinks := !v.NoLinks && (v.SourceFunc != nil || initial.hasLinks)
-			needBounds := needTooltips || needLinks || v.Selectable
-			needImages := !v.NoImages && (v.SourceFunc != nil || initial.hasFitImages)
+			needTooltips := sourceFunc != nil || initial.hasTooltips
+			needLinks := !noLinks && (sourceFunc != nil || initial.hasLinks)
+			needBounds := needTooltips || needLinks || selectable
+			needImages := !noImages && (sourceFunc != nil || initial.hasFitImages)
 
 			var images func() map[string]core.Size
 			if needImages {
@@ -346,14 +382,14 @@ func (v View) Render(cx *core.Scope) core.Node {
 				}
 			}
 			var labelFunc func() string
-			if v.Label == "" {
+			if labelText == "" {
 				labelFunc = func() string {
 					return label(locales.For(cx), laid.Get().scene)
 				}
 			}
 			canvas := core.Canvas{
 				Style:     core.Style{Width: core.Pct(100), Height: core.Pct(100)},
-				Label:     v.Label,
+				Label:     labelText,
 				LabelFunc: labelFunc,
 				Draw: func(d *core.Drawing, sz core.Size) {
 					l := laid.Get()
@@ -364,9 +400,9 @@ func (v View) Render(cx *core.Scope) core.Node {
 					// Reflow keeps labels in their measured font size. Any room left after fitting centers the scene without stretching it.
 					d.Translate(max(0, (float32(sz.Width)-float32(sc.Width))/2), 0)
 					d.Scale(1, float32(sz.Height)/float32(sc.Height))
-					theme := v.Theme
-					if v.ThemeFunc != nil {
-						theme = v.ThemeFunc()
+					theme := themeStatic
+					if themeFunc != nil {
+						theme = themeFunc()
 					}
 					var imgs map[string]core.Size
 					if images != nil {
@@ -377,26 +413,28 @@ func (v View) Render(cx *core.Scope) core.Node {
 			}
 			if canvasBounds != nil {
 				canvas.OnLayout = func(b core.Bounds) {
-					width.Set(b.Size.Width)
+					if width != nil {
+						width.Set(b.Size.Width)
+					}
 					canvasBounds.Set(b)
 				}
-			} else {
+			} else if width != nil {
 				canvas.OnLayout = func(b core.Bounds) {
 					width.Set(b.Size.Width)
 				}
 			}
 			var children []core.Node
 			var viewTestID string
-			if v.Selectable {
-				viewTestID = v.TestID
-				children = []core.Node{canvas, v.selectableOverlay(cx, laid, canvasBounds, styles, env.Dark)}
+			if selectable {
+				viewTestID = testID
+				children = []core.Node{canvas, (View{Theme: themeStatic, ThemeFunc: themeFunc, NoLinks: noLinks}).selectableOverlay(cx, laid, canvasBounds, styles, env.Dark)}
 			} else {
-				canvas.TestID = v.TestID
+				canvas.TestID = testID
 				if !needLinks {
 					// Without links a press belongs to the view around the diagram, such as a button that opens it large.
 					canvas.Style.PointerEvents = core.PointerEventsNone
 				} else {
-					if v.SourceFunc != nil {
+					if sourceFunc != nil {
 						canvas.StyleFunc = func() core.Style {
 							if !laid.Get().hasLinks {
 								return core.Style{PointerEvents: core.PointerEventsNone}
@@ -413,10 +451,10 @@ func (v View) Render(cx *core.Scope) core.Node {
 				children = []core.Node{canvas}
 			}
 			view := core.View{
-				Class:           v.Class,
-				Selectable:      v.Selectable,
-				OnTextSelection: v.OnTextSelection,
-				Ref:             v.Ref,
+				Class:           className,
+				Selectable:      selectable,
+				OnTextSelection: onTextSelection,
+				Ref:             ref,
 				TestID:          viewTestID,
 				StyleFunc: func() core.Style {
 					s := styles()
@@ -434,7 +472,7 @@ func (v View) Render(cx *core.Scope) core.Node {
 							}
 						}
 					} else {
-						preferred = core.Points(natural.Get().scene.Width)
+						preferred = core.Points(naturalGet().scene.Width)
 					}
 					return core.Style{Width: core.Pt(preferred), MaxWidth: most,
 						Height: core.Pt(core.Points(sc.Height)), AlignSelf: core.AlignStart}.Merge(s)

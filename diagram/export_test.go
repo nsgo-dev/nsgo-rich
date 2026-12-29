@@ -65,6 +65,18 @@ func TestSVGStandsAlone(t *testing.T) {
 		if out, err = (View{Source: exported, NoLinks: true}).SVG(cx); err != nil || strings.Contains(out, "https://example.com") {
 			t.Errorf("NoLinks: %v\n%s", err, out)
 		}
+		// Repeated calls with different themes reuse cached SVG layout while recoloring output.
+		outA, err := View{Source: exported, Theme: &Theme{Background: core.RGB(0x112233)}}.SVG(cx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		outB, err := View{Source: exported, Theme: &Theme{Background: core.RGB(0x445566)}}.SVG(cx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(outA, `fill="#112233"`) || !strings.Contains(outB, `fill="#445566"`) || outA == outB {
+			t.Errorf("themed SVG exports did not preserve distinct backgrounds")
+		}
 	})
 }
 

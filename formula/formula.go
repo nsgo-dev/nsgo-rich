@@ -107,10 +107,31 @@ func (v View) Render(cx *core.Scope) core.Node {
 					return l.speak(locales.For(cx))
 				}
 			}
-			viewport := textview.BlockWidth(cx)
+			streaming := v.Streaming
+			streamingFunc := v.StreamingFunc
+			errorColor := v.ErrorStyle.Color
+			if !v.Display && v.OnHit == nil {
+				return core.Canvas{
+					Class:     v.Class,
+					Style:     base,
+					StyleFunc: v.StyleFunc,
+					TestID:    v.TestID,
+					Em:        l.em,
+					Label:     v.Label,
+					LabelFunc: labelFunc,
+					CopyItem:  l.clipboard(),
+					Draw: func(d *core.Drawing, size core.Size) {
+						if !l.drawn || len(l.runs) == 0 {
+							return
+						}
+						paintRuns(d, cx, l, size, streaming, streamingFunc, errorColor)
+					},
+				}
+			}
 			var constrained map[layoutKey]*layout
 			var measure func(core.Points, core.Points) core.EmBox
 			if v.Display {
+				viewport := textview.BlockWidth(cx)
 				measure = func(width, fontSize core.Points) core.EmBox {
 					current := l
 					if !current.drawn {
@@ -146,6 +167,29 @@ func (v View) Render(cx *core.Scope) core.Node {
 					return current.em
 				}
 			}
+			if v.OnHit == nil {
+				return core.Canvas{
+					Class:     v.Class,
+					Style:     base,
+					StyleFunc: v.StyleFunc,
+					TestID:    v.TestID,
+					MeasureEm: measure,
+					Em:        l.em,
+					Label:     v.Label,
+					LabelFunc: labelFunc,
+					CopyItem:  l.clipboard(),
+					Draw: func(d *core.Drawing, size core.Size) {
+						cur := l
+						if len(constrained) > 0 {
+							cur = fitting(size, cur, constrained)
+						}
+						if !cur.drawn || len(cur.runs) == 0 {
+							return
+						}
+						paintRuns(d, cx, cur, size, streaming, streamingFunc, errorColor)
+					},
+				}
+			}
 			var drawn *layout
 			canvas := core.Canvas{
 				Class:     v.Class,
@@ -166,11 +210,8 @@ func (v View) Render(cx *core.Scope) core.Node {
 						return
 					}
 					drawn = cur
-					v.paintRuns(d, cx, cur, size)
+					paintRuns(d, cx, cur, size, streaming, streamingFunc, errorColor)
 				},
-			}
-			if v.OnHit == nil {
-				return canvas
 			}
 			return v.wrapHit(cx, canvas, func() string { return v.Source }, func() *layout {
 				if drawn != nil {
@@ -283,6 +324,9 @@ func (v View) Render(cx *core.Scope) core.Node {
 			}
 			// drawn is the layout Draw last painted, which a wrapped display formula picks by its width; hits map through the same geometry.
 			var drawn *layout
+			streaming := v.Streaming
+			streamingFunc := v.StreamingFunc
+			errorColor := v.ErrorStyle.Color
 			canvas := core.Canvas{
 				Class:     v.Class,
 				Style:     base,
@@ -307,7 +351,7 @@ func (v View) Render(cx *core.Scope) core.Node {
 						return
 					}
 					drawn = l
-					v.paintRuns(d, cx, l, size)
+					paintRuns(d, cx, l, size, streaming, streamingFunc, errorColor)
 				},
 			}
 			if v.OnHit == nil {
@@ -323,13 +367,13 @@ func (v View) Render(cx *core.Scope) core.Node {
 	}
 }
 
-func (v View) paintRuns(d *core.Drawing, cx *core.Scope, l *layout, size core.Size) {
+func paintRuns(d *core.Drawing, cx *core.Scope, l *layout, size core.Size, streaming bool, streamingFunc func() bool, errorColor core.Color) {
 	scale := float32(size.Height) / (l.em.Ascent + l.em.Descent)
 	grid := display.PixelGrid{Scale: scale, PixelRatio: cx.Env().PixelRatio()}
 	d.Scale(scale, scale)
-	hideErrors := v.Streaming
-	if v.StreamingFunc != nil {
-		hideErrors = v.StreamingFunc()
+	hideErrors := streaming
+	if streamingFunc != nil {
+		hideErrors = streamingFunc()
 	}
 	var prevPaint display.Paint
 	hasPaint := false
@@ -339,7 +383,7 @@ func (v View) paintRuns(d *core.Drawing, cx *core.Scope, l *layout, size core.Si
 			continue
 		}
 		if !hasPaint || run.paint != prevPaint {
-			fill(d, run.paint, v.ErrorStyle.Color)
+			fill(d, run.paint, errorColor)
 			prevPaint = run.paint
 			hasPaint = true
 		}

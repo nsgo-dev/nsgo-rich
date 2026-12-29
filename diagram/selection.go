@@ -67,36 +67,65 @@ func buildSelectableScene(sc *scene.Scene) selectableScene {
 	if sc == nil || len(sc.Items) == 0 {
 		return selectableScene{}
 	}
-	labelCount, linkCount, styledSpanCount := 0, 0, 0
+	labelCount, linkCount, styledSpanCount, multiPlainBytes := 0, 0, 0, 0
 	for i := range sc.Items {
 		it := &sc.Items[i]
 		if it.Link != "" && it.Kind != scene.Edge && it.Box.W > 0 && it.Box.H > 0 {
 			linkCount++
 		}
-		if l := it.Label; l != nil && len(l.Lines) > 0 {
-			labelCount++
-			itemSpans := 0
-			styled := false
-			for _, line := range l.Lines {
-				pendingIconPad := 0.0
-				for _, sp := range line {
-					if sp.Icon != "" {
-						pendingIconPad += sp.Width
-						continue
-					}
-					if sp.Text == "" {
-						continue
-					}
-					itemSpans++
-					if sp.Face != 0 || pendingIconPad > 0 {
-						styled = true
-					}
-					pendingIconPad = 0
+		l := it.Label
+		if l == nil || len(l.Lines) == 0 {
+			continue
+		}
+		// Fast path: single line, single plain text span (most Mermaid labels).
+		if len(l.Lines) == 1 && len(l.Lines[0]) == 1 {
+			sp := &l.Lines[0][0]
+			if sp.Icon == "" && sp.Text != "" {
+				labelCount++
+				if sp.Face != 0 {
+					styledSpanCount++
 				}
+				continue
 			}
-			if styled && itemSpans > 0 {
-				styledSpanCount += itemSpans + max(len(l.Lines)-1, 0)
+		}
+		itemSpans := 0
+		itemBytes := 0
+		styled := false
+		prevHasText := false
+		for li, line := range l.Lines {
+			lineHasText := false
+			pendingIconPad := 0.0
+			for _, sp := range line {
+				if sp.Icon != "" {
+					pendingIconPad += sp.Width
+					continue
+				}
+				if sp.Text == "" {
+					continue
+				}
+				if li > 0 && prevHasText && !lineHasText {
+					itemBytes++
+				}
+				itemSpans++
+				itemBytes += len(sp.Text)
+				lineHasText = true
+				if sp.Face != 0 || pendingIconPad > 0 {
+					styled = true
+				}
+				pendingIconPad = 0
 			}
+			if lineHasText {
+				prevHasText = true
+			}
+		}
+		if itemSpans == 0 {
+			continue
+		}
+		labelCount++
+		if styled {
+			styledSpanCount += itemSpans + max(len(l.Lines)-1, 0)
+		} else if itemSpans > 1 || len(l.Lines) > 1 {
+			multiPlainBytes += itemBytes
 		}
 	}
 	var out selectableScene
@@ -110,6 +139,15 @@ func buildSelectableScene(sc *scene.Scene) selectableScene {
 	if styledSpanCount > 0 {
 		spanSlab = make([]selectableSpan, 0, styledSpanCount)
 	}
+	type plainRange struct {
+		idx, start, end int
+	}
+	var plainBuf strings.Builder
+	var plainRangeStack [16]plainRange
+	plainRanges := plainRangeStack[:0]
+	if multiPlainBytes > 0 {
+		plainBuf.Grow(multiPlainBytes)
+	}
 	for i := range sc.Items {
 		it := &sc.Items[i]
 		if it.Link != "" && it.Kind != scene.Edge && it.Box.W > 0 && it.Box.H > 0 {
@@ -120,41 +158,40 @@ func buildSelectableScene(sc *scene.Scene) selectableScene {
 			continue
 		}
 		textSpans := 0
-		totalBytes := 0
 		styled := false
 		var firstText string
-		prevHasText := false
-		for li, line := range l.Lines {
-			lineHasText := false
-			pendingIconPad := 0.0
-			for _, sp := range line {
-				if sp.Icon != "" {
-					pendingIconPad += sp.Width
-					continue
-				}
-				if sp.Text == "" {
-					continue
-				}
-				if textSpans == 0 {
-					firstText = sp.Text
-				}
-				if li > 0 && prevHasText && !lineHasText {
-					totalBytes++
-				}
-				textSpans++
-				totalBytes += len(sp.Text)
-				lineHasText = true
-				if sp.Face != 0 || pendingIconPad > 0 {
-					styled = true
-				}
-				pendingIconPad = 0
+		if len(l.Lines) == 1 && len(l.Lines[0]) == 1 {
+			sp := &l.Lines[0][0]
+			if sp.Icon != "" || sp.Text == "" {
+				continue
 			}
-			if lineHasText {
-				prevHasText = true
+			textSpans = 1
+			firstText = sp.Text
+			styled = sp.Face != 0
+		} else {
+			for _, line := range l.Lines {
+				pendingIconPad := 0.0
+				for _, sp := range line {
+					if sp.Icon != "" {
+						pendingIconPad += sp.Width
+						continue
+					}
+					if sp.Text == "" {
+						continue
+					}
+					if textSpans == 0 {
+						firstText = sp.Text
+					}
+					textSpans++
+					if sp.Face != 0 || pendingIconPad > 0 {
+						styled = true
+					}
+					pendingIconPad = 0
+				}
 			}
-		}
-		if textSpans == 0 {
-			continue
+			if textSpans == 0 {
+				continue
+			}
 		}
 
 		w := l.Width + labelHorizontalSlack
@@ -216,8 +253,7 @@ func buildSelectableScene(sc *scene.Scene) selectableScene {
 			if textSpans == 1 && len(l.Lines) == 1 {
 				lbl.plain = firstText
 			} else {
-				var plainBuf strings.Builder
-				plainBuf.Grow(totalBytes)
+				start := plainBuf.Len()
 				wrote := false
 				for li, line := range l.Lines {
 					if li > 0 && wrote {
@@ -231,7 +267,7 @@ func buildSelectableScene(sc *scene.Scene) selectableScene {
 						wrote = true
 					}
 				}
-				lbl.plain = plainBuf.String()
+				plainRanges = append(plainRanges, plainRange{idx: len(out.labels), start: start, end: plainBuf.Len()})
 			}
 		} else {
 			start := len(spanSlab)
@@ -264,6 +300,12 @@ func buildSelectableScene(sc *scene.Scene) selectableScene {
 			lbl.spans = spanSlab[start:len(spanSlab):len(spanSlab)]
 		}
 		out.labels = append(out.labels, lbl)
+	}
+	if len(plainRanges) > 0 {
+		allPlain := plainBuf.String()
+		for _, r := range plainRanges {
+			out.labels[r.idx].plain = allPlain[r.start:r.end]
+		}
 	}
 	sortSelectableLabels(out.labels)
 	return out

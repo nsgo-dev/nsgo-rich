@@ -317,3 +317,73 @@ func BenchmarkPaintCustomRadius(b *testing.B) {
 		app.Settle()
 	}
 }
+
+func BenchmarkExportSVG(b *testing.B) {
+	var cx *core.Scope
+	nsgotest.Start(b, func(s *core.Scope) core.Node {
+		cx = s
+		return core.View{}
+	})
+	cases := []struct {
+		name string
+		src  string
+		cold bool
+	}{
+		{"FlowchartWarm", benchFlowchart, false},
+		{"FlowchartCold", benchFlowchart, true},
+		{"SequenceWarm", benchSequence, false},
+	}
+	for _, tc := range cases {
+		b.Run(tc.name, func(b *testing.B) {
+			v := View{Source: tc.src}
+			b.ReportAllocs()
+			b.ResetTimer()
+			for b.Loop() {
+				if tc.cold {
+					parsedDiagrams.Lock()
+					clear(parsedDiagrams.m)
+					parsedDiagrams.Unlock()
+					svgLayouts.Lock()
+					clear(svgLayouts.m)
+					svgLayouts.Unlock()
+				}
+				out, err := v.SVG(cx)
+				if err != nil || len(out) == 0 {
+					b.Fatalf("SVG failed: %v", err)
+				}
+			}
+		})
+	}
+}
+
+func BenchmarkExportDrawing(b *testing.B) {
+	var cx *core.Scope
+	nsgotest.Start(b, func(s *core.Scope) core.Node {
+		cx = s
+		return core.View{}
+	})
+	cases := []struct {
+		name string
+		src  string
+	}{
+		{"Flowchart", benchFlowchart},
+		{"Sequence", benchSequence},
+	}
+	for _, tc := range cases {
+		b.Run(tc.name, func(b *testing.B) {
+			v := View{Source: tc.src}
+			// Warm layout cache so we measure steady-state Drawing export.
+			if _, _, err := v.Drawing(cx); err != nil {
+				b.Fatal(err)
+			}
+			b.ReportAllocs()
+			b.ResetTimer()
+			for b.Loop() {
+				d, sz, err := v.Drawing(cx)
+				if err != nil || d == nil || sz.Width <= 0 {
+					b.Fatalf("Drawing failed: %v", err)
+				}
+			}
+		})
+	}
+}
