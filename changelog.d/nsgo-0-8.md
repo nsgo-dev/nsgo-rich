@@ -4,4 +4,4 @@
 
 ### Fixed
 
-- Draw semantic colors such as `core.ColorAccent` in `diagram.Theme` instead of garbled ones (#29 by @oneo-me).
+- Draw semantic colors such as `core.ColorAccent` in `diagram.Theme`, on screen and in exports, instead of garbled ones (#29 by @oneo-me).
