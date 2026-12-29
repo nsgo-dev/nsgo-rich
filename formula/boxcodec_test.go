@@ -148,4 +148,15 @@ func TestRequestCodecsRoundTripAndRejectTruncated(t *testing.T) {
 	if got, err := decodeBox(encodeBox(empty)); err != nil || !reflect.DeepEqual(got, empty) {
 		t.Fatalf("empty box round trip = %+v (%v), want %+v", got, err, empty)
 	}
+	// Reject malformed wire payloads with mismatched array lengths or invalid ops.
+	for _, bad := range []string{
+		`{"ic":2,"ik":"AA=="}`,
+		`{"pl":[1],"pb":[0,0,1,1],"po":"BQ=="}`,
+		`{"hk":"AA==","hi":[0,1]}`,
+		`{"cs":[0],"cp":[1,2]}`,
+	} {
+		if _, err := decodeBox([]byte(bad)); err == nil {
+			t.Errorf("decodeBox(%s) unexpectedly succeeded", bad)
+		}
+	}
 }

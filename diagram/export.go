@@ -140,13 +140,21 @@ func (v View) Drawing(cx *core.Scope) (*core.Drawing, core.Size, error) {
 	}
 	full := core.Size{Width: core.Points(l.scene.Width), Height: core.Points(l.scene.Height)}
 	d := cx.NewDrawing()
+	bg := color(th.Bg, 1)
 	if l.compiled != nil {
 		l.compiled.init(l.scene)
+		if !l.compiled.hasIconsOrImages && !l.compiled.hasDynamicLabels {
+			if rec := l.compiled.cachedDrawingFor(l.scene, th, dark); rec != nil {
+				d.Ops = slices.Grow(d.Ops, len(rec.Ops)+4)
+				d.SetFillColor(bg).BeginPath().Rect(0, 0, float32(full.Width), float32(full.Height)).Fill()
+				d.AppendDrawing(rec)
+				return d, full, nil
+			}
+		}
 		if need := l.compiled.opsCapacity(); need > 0 {
 			d.Ops = slices.Grow(d.Ops, need+4)
 		}
 	}
-	bg := color(th.Bg, 1)
 	d.SetFillColor(bg).BeginPath().Rect(0, 0, float32(full.Width), float32(full.Height)).Fill()
 	paintTheme(cx, d, l.scene, l.compiled, th, dark, m, icons, nil, bg, true)
 	return d, full, nil

@@ -274,7 +274,6 @@ func (v View) Render(cx *core.Scope) core.Node {
 			return lay.Get().speak(locales.For(cx))
 		}).Get
 	}
-	viewport := textview.BlockWidth(cx)
 	return core.Show{
 		When: failed.Get,
 		Then: func(cx *core.Scope) core.Node {
@@ -286,6 +285,7 @@ func (v View) Render(cx *core.Scope) core.Node {
 			var constrained map[layoutKey]*layout
 			var measure func(core.Points, core.Points) core.EmBox
 			if v.Display {
+				viewport := textview.BlockWidth(cx)
 				measure = func(width, fontSize core.Points) core.EmBox {
 					current := lay.Get()
 					if !current.drawn {

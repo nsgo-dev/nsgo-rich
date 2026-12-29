@@ -270,3 +270,45 @@ func BenchmarkNearestCaret(b *testing.B) {
 		i++
 	}
 }
+
+func BenchmarkStreamingFormula(b *testing.B) {
+	r := Default()
+	if _, err := r.engine(); err != nil {
+		b.Fatal(err)
+	}
+	steps := []string{
+		`x+`,
+		`x+\f`,
+		`x+\fr`,
+		`x+\frac`,
+		`x+\frac{1}`,
+		`x+\frac{1}{`,
+		`x+\frac{1}{2}`,
+		`x+\frac{1}{2}+\sqrt{`,
+		`x+\frac{1}{2}+\sqrt{x^2+1}`,
+	}
+	var source *core.Signal[string]
+	app := nsgotest.Start(b, func(cx *core.Scope) core.Node {
+		source = core.NewSignal(cx, steps[0])
+		return View{
+			TestID:     "stream",
+			SourceFunc: source.Get,
+			Streaming:  true,
+			Display:    true,
+			Renderer:   r,
+		}
+	}, nsgotest.Size(640, 200))
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		// Clear cache so each streaming step measures real incremental parse+layout+clipboard+paint.
+		r.mu.Lock()
+		clear(r.entries)
+		r.order.Init()
+		r.mu.Unlock()
+		for _, s := range steps {
+			app.Post(func() { source.Set(s) })
+			app.Settle()
+		}
+	}
+}

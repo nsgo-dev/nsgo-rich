@@ -385,7 +385,7 @@ func (v View) Render(cx *core.Scope) core.Node {
 				case title == "" && desc != "":
 					canvasLabel = desc
 				case title == "" && desc == "":
-					labelFunc = func() string { return locales.For(cx).Diagram() }
+					labelFunc = func() string { return locales.Diagram(cx) }
 				default:
 					labelFunc = func() string { return locales.For(cx).Described(title, desc) }
 				}

@@ -19,22 +19,31 @@ import (
 const miterLimit = 4
 
 // compiledScene caches immutable marker outlines, precompiled path ops,
-// precomputed label runs, selectable label metadata, and resolved theme colors
-// for a scene across paints.
+// precomputed label runs, selectable label metadata, resolved theme colors,
+// and pre-recorded theme drawings for a scene across paints.
 type compiledScene struct {
-	once       sync.Once
-	items      []compiledItem
-	partSlab   []compiledPart
-	endSlab    []compiledEnd
-	pathOpSlab []core.DrawOp
-	labelSlab  []compiledLabelRun
-	estOps     int
-	lastOps    atomic.Int32
+	once             sync.Once
+	items            []compiledItem
+	partSlab         []compiledPart
+	endSlab          []compiledEnd
+	pathOpSlab       []core.DrawOp
+	labelSlab        []compiledLabelRun
+	estOps           int
+	lastOps          atomic.Int32
+	hasIconsOrImages bool
+	hasDynamicLabels bool
 
-	resolved atomic.Pointer[resolvedScene]
+	resolved [2]atomic.Pointer[resolvedScene]
+	drawings [2]atomic.Pointer[cachedDrawing]
+	paints   [2]atomic.Int32
 
 	selOnce sync.Once
 	sel     selectableScene
+}
+
+type cachedDrawing struct {
+	theme style.Theme
+	d     *core.Drawing
 }
 
 type compiledItem struct {
@@ -190,8 +199,13 @@ func (c *compiledScene) init(sc *scene.Scene) {
 			labelSlab = make([]compiledLabelRun, 0, labelCount)
 		}
 		estOps := 16
+		hasIconsOrImages := false
+		hasDynamicLabels := false
 		for i := range sc.Items {
 			it := &sc.Items[i]
+			if it.Picture != nil {
+				hasIconsOrImages = true
+			}
 			if len(it.Parts) > 0 {
 				pStart := uint32(len(partSlab))
 				for j := range it.Parts {
@@ -275,6 +289,7 @@ func (c *compiledScene) init(sc *scene.Scene) {
 							continue
 						}
 						if sp.Icon != "" {
+							hasIconsOrImages = true
 							labelSlab = append(labelSlab, compiledLabelRun{
 								icon:  sp.Icon,
 								x:     float32(width),
@@ -331,6 +346,7 @@ func (c *compiledScene) init(sc *scene.Scene) {
 					items[i].labelLen = uint32(len(labelSlab)) - start
 					estOps += int(items[i].labelLen)*2 + 1
 				} else {
+					hasDynamicLabels = true
 					estOps += len(l.Lines)*3 + 2
 				}
 			}
@@ -341,6 +357,8 @@ func (c *compiledScene) init(sc *scene.Scene) {
 		c.pathOpSlab = pathOpSlab
 		c.labelSlab = labelSlab
 		c.estOps = estOps
+		c.hasIconsOrImages = hasIconsOrImages
+		c.hasDynamicLabels = hasDynamicLabels
 	})
 }
 
@@ -407,12 +425,64 @@ func resolveSceneItems(sc *scene.Scene, th *style.Theme, dark bool) []resolvedIt
 }
 
 func (c *compiledScene) resolvedFor(sc *scene.Scene, th *style.Theme, dark bool) []resolvedItem {
-	if cur := c.resolved.Load(); cur != nil && cur.dark == dark && cur.theme == *th {
+	slot := 0
+	if dark {
+		slot = 1
+	}
+	if cur := c.resolved[slot].Load(); cur != nil && cur.dark == dark && cur.theme == *th {
 		return cur.items
 	}
 	items := resolveSceneItems(sc, th, dark)
-	c.resolved.Store(&resolvedScene{theme: *th, dark: dark, items: items})
+	c.resolved[slot].Store(&resolvedScene{theme: *th, dark: dark, items: items})
 	return items
+}
+
+// recordDrawing records sc painted with th into an immutable cached drawing
+// for slot (0 = light, 1 = dark) so repeated paints replay via AppendDrawing
+// without re-running the painter or allocating dashes.
+func (c *compiledScene) recordDrawing(sc *scene.Scene, th *style.Theme, dark bool, slot int) *core.Drawing {
+	rec := core.NewDrawing(nil)
+	if need := c.opsCapacity(); need > 0 {
+		rec.Ops = slices.Grow(rec.Ops, need)
+	}
+	rItems := c.resolvedFor(sc, th, dark)
+	cItems := c.items
+	partSlab := c.partSlab
+	endSlab := c.endSlab
+	pathOpSlab := c.pathOpSlab
+	labelSlab := c.labelSlab
+	p := painter{d: rec}
+	for i := range sc.Items {
+		it := &sc.Items[i]
+		rs := &rItems[i]
+		ci := &cItems[i]
+		p.parts(it, ci, partSlab, pathOpSlab, rs)
+		p.ends(it, ci, endSlab, pathOpSlab, rs)
+		p.label(it, ci, labelSlab, rs)
+	}
+	if wrote := int32(len(rec.Ops)); wrote > c.lastOps.Load() {
+		c.lastOps.Store(wrote)
+	}
+	c.drawings[slot].Store(&cachedDrawing{theme: *th, d: rec})
+	return rec
+}
+
+// cachedDrawingFor returns a cached recording for (th, dark) once this scene
+// has been painted at least three times, so one-shot and streaming diagrams
+// (which typically paint once or twice across a resize) never pay an extra
+// recording allocation.
+func (c *compiledScene) cachedDrawingFor(sc *scene.Scene, th *style.Theme, dark bool) *core.Drawing {
+	slot := 0
+	if dark {
+		slot = 1
+	}
+	if cur := c.drawings[slot].Load(); cur != nil && cur.theme == *th {
+		return cur.d
+	}
+	if c.paints[slot].Add(1) >= 3 {
+		return c.recordDrawing(sc, th, dark, slot)
+	}
+	return nil
 }
 
 type labelRun struct {
@@ -457,6 +527,15 @@ func paint(cx *core.Scope, d *core.Drawing, sc *scene.Scene, compiled *compiledS
 }
 
 func paintTheme(cx *core.Scope, d *core.Drawing, sc *scene.Scene, compiled *compiledScene, th *style.Theme, dark bool, m *measurer, icons map[string]*core.SVG, images map[string]core.Size, initFill core.Color, hasInitFill bool) {
+	if compiled != nil {
+		compiled.init(sc)
+		if !compiled.hasIconsOrImages && !compiled.hasDynamicLabels {
+			if rec := compiled.cachedDrawingFor(sc, th, dark); rec != nil {
+				d.AppendDrawing(rec)
+				return
+			}
+		}
+	}
 	opsBefore := len(d.Ops)
 	var cItems []compiledItem
 	var partSlab []compiledPart
@@ -465,7 +544,6 @@ func paintTheme(cx *core.Scope, d *core.Drawing, sc *scene.Scene, compiled *comp
 	var labelSlab []compiledLabelRun
 	var rItems []resolvedItem
 	if compiled != nil {
-		compiled.init(sc)
 		if need := compiled.opsCapacity(); need > 0 && cap(d.Ops)-opsBefore < need {
 			d.Ops = slices.Grow(d.Ops, need)
 		}

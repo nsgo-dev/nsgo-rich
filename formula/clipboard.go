@@ -36,14 +36,22 @@ func dialectMIME(dialect Dialect) string {
 	return MIMETeX
 }
 
-func mathMLBytes(source string, dialect Dialect, display bool) ([]byte, error) {
-	d, mode := untieDialectMode(dialect, display)
-	expr := untie.Parse(source, d, mode, untie.ParseOptions{})
+func mathMLBytesFromExpr(expr *untie.Expr, display bool) ([]byte, error) {
+	mode := untie.Inline
+	if display {
+		mode = untie.Display
+	}
 	root, err := expr.RootSnapshot()
 	if err != nil {
 		return nil, err
 	}
 	return mathml.Marshal(context.Background(), root, mode, mathml.Options{})
+}
+
+func mathMLBytes(source string, dialect Dialect, display bool) ([]byte, error) {
+	d, mode := untieDialectMode(dialect, display)
+	expr := untie.Parse(source, d, mode, untie.ParseOptions{})
+	return mathMLBytesFromExpr(expr, display)
 }
 
 // MathML returns deterministic Presentation MathML for source in dialect and
@@ -56,18 +64,23 @@ func MathML(source string, dialect Dialect, display bool) (string, error) {
 	return string(data), nil
 }
 
-// ClipboardItem builds one clipboard item carrying source as plain text,
-// Presentation MathML (application/mathml+xml) when serialization succeeds,
-// and the formula's dialect source (text/x-tex for TeX, text/x-typst for Typst).
-func ClipboardItem(source string, dialect Dialect, display bool) core.ClipboardItem {
+func clipboardItemFromExpr(expr *untie.Expr, source string, dialect Dialect, display bool) core.ClipboardItem {
 	srcBytes := []byte(source)
 	reps := make([]core.ClipboardRepresentation, 0, 3)
 	reps = append(reps, core.ClipboardRepresentation{Type: "text/plain", Data: srcBytes})
-	if ml, err := mathMLBytes(source, dialect, display); err == nil && len(ml) > 0 {
+	if ml, err := mathMLBytesFromExpr(expr, display); err == nil && len(ml) > 0 {
 		reps = append(reps, core.ClipboardRepresentation{Type: MIMEMathML, Data: ml})
 	}
 	reps = append(reps, core.ClipboardRepresentation{Type: dialectMIME(dialect), Data: srcBytes})
 	return core.ClipboardItem{Representations: reps}
+}
+
+// ClipboardItem builds one clipboard item carrying source as plain text,
+// Presentation MathML (application/mathml+xml) when serialization succeeds,
+// and the formula's dialect source (text/x-tex for TeX, text/x-typst for Typst).
+func ClipboardItem(source string, dialect Dialect, display bool) core.ClipboardItem {
+	d, mode := untieDialectMode(dialect, display)
+	return clipboardItemFromExpr(untie.Parse(source, d, mode, untie.ParseOptions{}), source, dialect, display)
 }
 
 // Copy puts a formula on the system clipboard with its plain text, Presentation

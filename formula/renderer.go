@@ -130,8 +130,10 @@ func (key layoutKey) style() untie.Style {
 }
 
 // cachedCopy lazily builds and caches a formula's ClipboardItem (including Presentation MathML) once per cached layout.
+// expr holds the already-parsed *untie.Expr until the first clipboard build consumes and clears it, avoiding a duplicate parse.
 type cachedCopy struct {
 	once sync.Once
+	expr atomic.Pointer[untie.Expr]
 	item core.ClipboardItem
 }
 
@@ -184,7 +186,11 @@ func (l *layout) clipboard() *core.ClipboardItem {
 		return &item
 	}
 	l.copy.once.Do(func() {
-		l.copy.item = ClipboardItem(l.key.source, l.key.dialect, l.key.display)
+		if expr := l.copy.expr.Swap(nil); expr != nil {
+			l.copy.item = clipboardItemFromExpr(expr, l.key.source, l.key.dialect, l.key.display)
+		} else {
+			l.copy.item = ClipboardItem(l.key.source, l.key.dialect, l.key.display)
+		}
 	})
 	return &l.copy.item
 }
@@ -282,7 +288,9 @@ func (r *Renderer) make(key layoutKey, draw bool) *layout {
 	// data from the natural layout, so skip building AltDescription and copy cache.
 	if key.maxWidth == 0 {
 		l.description = expr.Alt().Description
-		l.copy = &cachedCopy{}
+		cc := &cachedCopy{}
+		cc.expr.Store(expr)
+		l.copy = cc
 	}
 	if !draw {
 		return l
@@ -317,11 +325,15 @@ func (l *layout) drawBox(box *untie.Box, texts map[identity.NodeID]systemRun) {
 	b := box.Bounds()
 	bx, by := b.X, b.Y
 	const invRef = float32(1) / referenceSize
-	l.em = core.EmBox{Width: b.Width / referenceSize, Ascent: -by / referenceSize, Descent: (b.Height + by) / referenceSize}
+	l.em = core.EmBox{Width: b.Width * invRef, Ascent: -by * invRef, Descent: (b.Height + by) * invRef}
 	if len(box.Items) == 0 {
 		return
 	}
 	hasTexts := len(texts) > 0
+	var textSlab []systemRun
+	if hasTexts {
+		textSlab = make([]systemRun, 0, len(texts))
+	}
 	paths := box.Paths
 	runCount := 0
 	totalSegs := 0
@@ -413,7 +425,8 @@ func (l *layout) drawBox(box *untie.Box, texts map[identity.NodeID]systemRun) {
 					x, y := (item.Rect.X-bx)*invRef, (item.Rect.Y-by)*invRef
 					text.scale = item.Rect.Height / (text.metrics.Ascent + text.metrics.Descent)
 					text.x, text.y = x, y+text.metrics.Ascent*text.scale*invRef
-					l.runs = append(l.runs, paintRun{paint: item.Paint, text: &text})
+					textSlab = append(textSlab, text)
+					l.runs = append(l.runs, paintRun{paint: item.Paint, text: &textSlab[len(textSlab)-1]})
 					continue
 				}
 			}

@@ -387,3 +387,32 @@ func BenchmarkExportDrawing(b *testing.B) {
 		})
 	}
 }
+
+func BenchmarkStreamingDiagram(b *testing.B) {
+	steps := []string{
+		"flowchart LR\n  A[Start]",
+		"flowchart LR\n  A[Start] --> B{Check}",
+		"flowchart LR\n  A[Start] --> B{Check}\n  B -->|ok| C[Run]",
+		"flowchart LR\n  A[Start] --> B{Check}\n  B -->|ok| C[Run]\n  B -->|err| D[Retry]",
+		"flowchart LR\n  A[Start] --> B{Check}\n  B -->|ok| C[Run]\n  B -->|err| D[Retry]\n  C --> E[Done]",
+	}
+	var src *core.Signal[string]
+	app := nsgotest.Start(b, func(cx *core.Scope) core.Node {
+		src = core.NewSignal(cx, steps[0])
+		return View{TestID: "stream-d", SourceFunc: src.Get}
+	}, nsgotest.Size(800, 600))
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		layouts.Lock()
+		clear(layouts.m)
+		layouts.Unlock()
+		parsedDiagrams.Lock()
+		clear(parsedDiagrams.m)
+		parsedDiagrams.Unlock()
+		for _, s := range steps {
+			app.Post(func() { src.Set(s) })
+			app.Settle()
+		}
+	}
+}
