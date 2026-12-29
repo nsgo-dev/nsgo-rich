@@ -181,3 +181,53 @@ func TestExportResolvesSemanticColors(t *testing.T) {
 		t.Errorf("a new palette ran the export's caller again: %d runs, then %d", before, runs)
 	}
 }
+
+func TestCachedDrawingMatchesDirectPaintAcrossThemes(t *testing.T) {
+	scoped(t, func(cx *core.Scope) {
+		v := View{Source: exported}
+		first, sz1, err := v.Drawing(cx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Trigger promotion to cached drawing on the 3rd paint and verify replay matches paint #1.
+		for i := range 3 {
+			got, sz, err := v.Drawing(cx)
+			if err != nil {
+				t.Fatalf("call %d failed: %v", i+2, err)
+			}
+			if sz != sz1 {
+				t.Fatalf("call %d size = %v, want %v", i+2, sz, sz1)
+			}
+			if len(got.Ops) != len(first.Ops) {
+				t.Fatalf("call %d ops = %d, want %d", i+2, len(got.Ops), len(first.Ops))
+			}
+			for j := range first.Ops {
+				a, b := &first.Ops[j], &got.Ops[j]
+				if a.Kind != b.Kind || a.Color != b.Color || a.X != b.X || a.Y != b.Y || a.X1 != b.X1 || a.Y1 != b.Y1 || a.X2 != b.X2 || a.Y2 != b.Y2 || a.W != b.W || a.H != b.H {
+					t.Fatalf("call %d op %d differs: got %+v, want %+v", i+2, j, *b, *a)
+				}
+				if a.Kind == core.DrawFillText || a.Kind == core.DrawStrokeText {
+					if first.OpText(a) != got.OpText(b) || !first.OpFont(a).Equal(got.OpFont(b)) {
+						t.Fatalf("call %d op %d text differs: got %q/%+v, want %q/%+v", i+2, j, got.OpText(b), got.OpFont(b), first.OpText(a), first.OpFont(a))
+					}
+				}
+			}
+		}
+		// A different theme must re-record rather than replay stale colors.
+		themed := View{Source: exported, Theme: &Theme{Background: core.RGB(0x223344), Border: core.RGB(0x99aabb)}}
+		dThemed, _, err := themed.Drawing(cx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		foundBorder := false
+		for i := range dThemed.Ops {
+			if dThemed.Ops[i].Kind == core.DrawStrokeColor && dThemed.Ops[i].Color == core.RGB(0x99aabb) {
+				foundBorder = true
+				break
+			}
+		}
+		if !foundBorder {
+			t.Errorf("themed drawing did not apply updated border color after cached default drawing")
+		}
+	})
+}
