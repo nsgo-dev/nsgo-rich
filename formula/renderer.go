@@ -218,7 +218,7 @@ func (r *paintRun) draw(d *core.Drawing, grid display.PixelGrid) {
 func (r *Renderer) parsed(key layoutKey, draw bool) *layout {
 	r.mu.Lock()
 	el, ok := r.entries[key]
-	if ok {
+	if ok && el != r.order.Front() {
 		r.order.MoveToFront(el)
 	}
 	r.mu.Unlock()
@@ -317,12 +317,16 @@ func (l *layout) drawBox(box *untie.Box, texts map[identity.NodeID]systemRun) {
 	paths := box.Paths
 	runCount := 0
 	glyphRunCount := 0
+	totalSegs := 0
 	var prevPaint display.Paint
 	inGlyphRun := false
 	for i := range box.Items {
 		item := &box.Items[i]
 		switch item.Kind {
 		case display.ItemGlyphPath:
+			if item.PathIndex >= 0 && item.PathIndex < len(paths) {
+				totalSegs += len(paths[item.PathIndex].Segments)
+			}
 			if !inGlyphRun || prevPaint != item.Paint {
 				runCount++
 				glyphRunCount++
@@ -350,17 +354,20 @@ func (l *layout) drawBox(box *untie.Box, texts map[identity.NodeID]systemRun) {
 				return
 			}
 			if run == nil || run.paint != item.Paint {
-				segCount := 0
-				for j := i; j < len(box.Items); j++ {
-					it := &box.Items[j]
-					if it.Kind == display.ItemGlyphRef {
-						continue
-					}
-					if it.Kind != display.ItemGlyphPath || it.Paint != item.Paint {
-						break
-					}
-					if it.PathIndex >= 0 && it.PathIndex < len(paths) {
-						segCount += len(paths[it.PathIndex].Segments)
+				segCount := totalSegs
+				if glyphRunCount > 1 {
+					segCount = 0
+					for j := i; j < len(box.Items); j++ {
+						it := &box.Items[j]
+						if it.Kind == display.ItemGlyphRef {
+							continue
+						}
+						if it.Kind != display.ItemGlyphPath || it.Paint != item.Paint {
+							break
+						}
+						if it.PathIndex >= 0 && it.PathIndex < len(paths) {
+							segCount += len(paths[it.PathIndex].Segments)
+						}
 					}
 				}
 				cp := &pathSlab[pathIdx]

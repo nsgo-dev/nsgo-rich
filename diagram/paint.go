@@ -4,6 +4,7 @@ package diagram
 
 import (
 	"math"
+	"slices"
 	"sync"
 	"sync/atomic"
 
@@ -24,6 +25,7 @@ type compiledScene struct {
 	items     []compiledItem
 	endSlab   []compiledEnd
 	labelSlab []compiledLabelRun
+	estOps    int
 
 	resolved atomic.Pointer[resolvedScene]
 
@@ -108,8 +110,16 @@ func (c *compiledScene) init(sc *scene.Scene) {
 		if labelCount > 0 {
 			labelSlab = make([]compiledLabelRun, 0, labelCount)
 		}
+		estOps := 16
 		for i := range sc.Items {
 			it := &sc.Items[i]
+			for j := range it.Parts {
+				if p := it.Parts[j].Path; p != nil {
+					estOps += len(p.Ops) + 4
+				} else {
+					estOps += 5
+				}
+			}
 			if it.Ends[0].Type != "" || it.Ends[1].Type != "" {
 				start := uint32(len(endSlab))
 				for _, m := range it.Ends {
@@ -118,6 +128,11 @@ func (c *compiledScene) init(sc *scene.Scene) {
 					}
 					join := m.Type.Join()
 					for _, part := range m.Outline() {
+						if part.Path != nil {
+							estOps += len(part.Path.Ops) + 4
+						} else {
+							estOps += 5
+						}
 						endSlab = append(endSlab, compiledEnd{part: part, join: join})
 					}
 				}
@@ -193,12 +208,16 @@ func (c *compiledScene) init(sc *scene.Scene) {
 				if !dynamic {
 					items[i].labelStart = start
 					items[i].labelLen = uint32(len(labelSlab)) - start
+					estOps += int(items[i].labelLen)*2 + 1
+				} else {
+					estOps += len(l.Lines)*3 + 2
 				}
 			}
 		}
 		c.items = items
 		c.endSlab = endSlab
 		c.labelSlab = labelSlab
+		c.estOps = estOps
 	})
 }
 
@@ -219,6 +238,7 @@ func resolveSceneItems(sc *scene.Scene, th *style.Theme, dark bool) []resolvedIt
 		ink = &inkLook
 	}
 	out := make([]resolvedItem, len(sc.Items))
+	var dashSlab []float32
 	for i := range sc.Items {
 		it := &sc.Items[i]
 		s := look.Resolve(string(it.Role), it.Style, it.Author)
@@ -239,7 +259,7 @@ func resolveSceneItems(sc *scene.Scene, th *style.Theme, dark bool) []resolvedIt
 		}
 		var dash []float32
 		if len(s.Dash) > 0 {
-			dash = dashes(s.Dash, nil)
+			dashSlab, dash = appendDashes(dashSlab, s.Dash)
 		}
 		out[i] = resolvedItem{
 			fill:        color(s.Fill, s.Opacity),
@@ -288,30 +308,40 @@ type painter struct {
 	images map[string]core.Size
 	runs   []labelRun
 
-	fillInit    bool
-	fillColor   core.Color
-	miterSet    bool
-	strokeInit  bool
-	strokeColor core.Color
-	lineWidth   float32
-	lineCap     core.LineCap
-	lineJoin    core.LineJoin
-	dashBuf     [8]float32
-	dashLen     int
-	dashSlice   []float32
-	textAligned bool
+	fillInit        bool
+	fillColor       core.Color
+	miterSet        bool
+	strokeColorInit bool
+	strokeColor     core.Color
+	lineWidthInit   bool
+	lineWidth       float32
+	lineCapInit     bool
+	lineCap         core.LineCap
+	lineJoinInit    bool
+	lineJoin        core.LineJoin
+	dashBuf         [8]float32
+	dashLen         int
+	dashSlice       []float32
+	textAligned     bool
 }
 
 // paint draws sc on d, in the order of its items, measuring its labels' spans with m when needed.
 func paint(d *core.Drawing, sc *scene.Scene, compiled *compiledScene, theme *Theme, dark bool, m *measurer, icons map[string]*core.SVG, images map[string]core.Size) {
 	var thBuf style.Theme
 	th := theme.resolveInto(&thBuf, dark)
+	paintTheme(d, sc, compiled, th, dark, m, icons, images, 0, false)
+}
+
+func paintTheme(d *core.Drawing, sc *scene.Scene, compiled *compiledScene, th *style.Theme, dark bool, m *measurer, icons map[string]*core.SVG, images map[string]core.Size, initFill core.Color, hasInitFill bool) {
 	var cItems []compiledItem
 	var endSlab []compiledEnd
 	var labelSlab []compiledLabelRun
 	var rItems []resolvedItem
 	if compiled != nil {
 		compiled.init(sc)
+		if compiled.estOps > 0 && cap(d.Ops)-len(d.Ops) < compiled.estOps {
+			d.Ops = slices.Grow(d.Ops, compiled.estOps)
+		}
 		cItems = compiled.items
 		endSlab = compiled.endSlab
 		labelSlab = compiled.labelSlab
@@ -319,8 +349,14 @@ func paint(d *core.Drawing, sc *scene.Scene, compiled *compiledScene, theme *The
 	} else {
 		rItems = resolveSceneItems(sc, th, dark)
 	}
-	var runsBuf [8]labelRun
-	p := painter{d: d, m: m, icons: icons, images: images, runs: runsBuf[:0]}
+	p := painter{
+		d:         d,
+		m:         m,
+		icons:     icons,
+		images:    images,
+		fillColor: initFill,
+		fillInit:  hasInitFill,
+	}
 	for i := range sc.Items {
 		it := &sc.Items[i]
 		rs := &rItems[i]
@@ -504,47 +540,66 @@ func (p *painter) strokeCurrent(c core.Color, lw float32, lc core.LineCap, lj co
 		p.d.SetMiterLimit(miterLimit)
 		p.miterSet = true
 	}
-	if !p.strokeInit || p.strokeColor != c {
+	if !p.strokeColorInit || p.strokeColor != c {
 		p.d.SetStrokeColor(c)
 		p.strokeColor = c
+		p.strokeColorInit = true
 	}
-	if !p.strokeInit || p.lineWidth != lw {
+	if !p.lineWidthInit || p.lineWidth != lw {
 		p.d.SetLineWidth(lw)
 		p.lineWidth = lw
+		p.lineWidthInit = true
 	}
-	if !p.strokeInit || p.lineCap != lc {
+	if !p.lineCapInit || p.lineCap != lc {
 		p.d.SetLineCap(lc)
 		p.lineCap = lc
+		p.lineCapInit = true
 	}
-	if !p.strokeInit || p.lineJoin != lj {
+	if !p.lineJoinInit || p.lineJoin != lj {
 		p.d.SetLineJoin(lj)
 		p.lineJoin = lj
+		p.lineJoinInit = true
 	}
-	p.strokeInit = true
 	p.setDash(dash)
 	p.d.Stroke()
 }
 
-// dashes is a dash pattern as the canvas takes it, or nil for one SVG draws solid: none, one with a length below zero or not finite, or one with no length above zero.
-func dashes(dash []float64, dst []float32) []float32 {
+func (p *painter) setHaloStroke(c core.Color, lw float32) {
+	if !p.strokeColorInit || p.strokeColor != c {
+		p.d.SetStrokeColor(c)
+		p.strokeColor = c
+		p.strokeColorInit = true
+	}
+	if !p.lineWidthInit || p.lineWidth != lw {
+		p.d.SetLineWidth(lw)
+		p.lineWidth = lw
+		p.lineWidthInit = true
+	}
+	if !p.lineJoinInit || p.lineJoin != core.JoinRound {
+		p.d.SetLineJoin(core.JoinRound)
+		p.lineJoin = core.JoinRound
+		p.lineJoinInit = true
+	}
+}
+
+// appendDashes appends a valid dash pattern to slab and returns the updated slab and subslice,
+// or nil for a pattern SVG draws solid.
+func appendDashes(slab []float32, dash []float64) ([]float32, []float32) {
 	total := 0.0
 	for _, l := range dash {
 		if !(l >= 0) || l > math.MaxFloat32 {
-			return nil
+			return slab, nil
 		}
 		total += l
 	}
 	if !(total > 0) || total > math.MaxFloat32 {
-		return nil
+		return slab, nil
 	}
-	out := dst
-	if cap(out) < len(dash) {
-		out = make([]float32, 0, len(dash))
-	}
+	start := len(slab)
 	for _, l := range dash {
-		out = append(out, float32(l))
+		slab = append(slab, float32(l))
 	}
-	return out
+	return slab, slab[start:len(slab):len(slab)]
 }
 
 func lineCap(c style.Cap) core.LineCap {
@@ -660,18 +715,18 @@ func (p *painter) label(it *scene.Item, ci *compiledItem, labelSlab []compiledLa
 		if haloed {
 			p.clearDash()
 		}
-		needSave := it.Rotate != 0 || haloed
-		if needSave {
+		rotated := it.Rotate != 0
+		if rotated {
 			d.Save()
-			if it.Rotate != 0 {
-				d.Translate(float32(it.At.X), float32(it.At.Y)).Rotate(float32(it.Rotate*math.Pi/180)).Translate(float32(-it.At.X), float32(-it.At.Y))
-			}
+			d.Translate(float32(it.At.X), float32(it.At.Y)).Rotate(float32(it.Rotate*math.Pi/180)).Translate(float32(-it.At.X), float32(-it.At.Y))
 			if haloed {
 				d.SetStrokeColor(halo).SetLineWidth(rs.haloWidth).SetLineJoin(core.JoinRound)
-				// Invalidate cached stroke state so the next stroke re-emits stroke ops
-				// for linear op consumers even though Restore resets canvas stroke state.
-				p.strokeInit = false
+				p.strokeColorInit = false
+				p.lineWidthInit = false
+				p.lineJoinInit = false
 			}
+		} else if haloed {
+			p.setHaloStroke(halo, rs.haloWidth)
 		}
 		if haloed {
 			for i := range runs {
@@ -696,7 +751,7 @@ func (p *painter) label(it *scene.Item, ci *compiledItem, labelSlab []compiledLa
 				d.FillRect(r.x, r.y+float32(fs/10), r.w, float32(max(1, fs/15)))
 			}
 		}
-		if needSave {
+		if rotated {
 			d.Restore()
 			p.fillInit = false
 		}
@@ -709,16 +764,18 @@ func (p *painter) label(it *scene.Item, ci *compiledItem, labelSlab []compiledLa
 	if haloed {
 		p.clearDash()
 	}
-	needSave := it.Rotate != 0 || haloed
-	if needSave {
+	rotated := it.Rotate != 0
+	if rotated {
 		d.Save()
-		if it.Rotate != 0 {
-			d.Translate(float32(it.At.X), float32(it.At.Y)).Rotate(float32(it.Rotate*math.Pi/180)).Translate(float32(-it.At.X), float32(-it.At.Y))
-		}
+		d.Translate(float32(it.At.X), float32(it.At.Y)).Rotate(float32(it.Rotate*math.Pi/180)).Translate(float32(-it.At.X), float32(-it.At.Y))
 		if haloed {
 			d.SetStrokeColor(halo).SetLineWidth(rs.haloWidth).SetLineJoin(core.JoinRound)
-			p.strokeInit = false
+			p.strokeColorInit = false
+			p.lineWidthInit = false
+			p.lineJoinInit = false
 		}
+	} else if haloed {
+		p.setHaloStroke(halo, rs.haloWidth)
 	}
 	top := it.At.Y - l.Height/2
 	for _, line := range l.Lines {
@@ -782,7 +839,7 @@ func (p *painter) label(it *scene.Item, ci *compiledItem, labelSlab []compiledLa
 		}
 		top += l.LineHeight
 	}
-	if needSave {
+	if rotated {
 		d.Restore()
 		p.fillInit = false
 	}
