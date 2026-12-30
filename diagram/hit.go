@@ -12,72 +12,47 @@ const maxMarkerReach = 24
 
 // itemAt is limumygo's scene hit test, kept here because the native canvas needs the item rather than only the scene's bounds. Items drawn later are on top, and edge lines remain targetable with a small pointer slop.
 func itemAt(sc *scene.Scene, p scene.Point, slop float64) *scene.Item {
-	for i := len(sc.Items) - 1; i >= 0; i-- {
-		if hits(&sc.Items[i], p, slop) {
-			return &sc.Items[i]
+	items := sc.Items
+	px, py := p.X, p.Y
+	for i := len(items) - 1; i >= 0; i-- {
+		it := &items[i]
+		if it.Label != nil && len(it.Label.Lines) > 0 && labelHolds(it, p) {
+			return it
+		}
+		if it.Kind == scene.Edge || (len(it.Parts) > 0 && it.Parts[0].Paint == scene.StrokeOnly && linesOnly(it)) {
+			if hitsEdge(it, p, slop) {
+				return it
+			}
+			continue
+		}
+		if it.Box.W > 0 || it.Box.H > 0 {
+			if px >= it.Box.X && px <= it.Box.X+it.Box.W && py >= it.Box.Y && py <= it.Box.Y+it.Box.H {
+				return it
+			}
+			continue
+		}
+		if hitsParts(it, p) {
+			return it
 		}
 	}
 	return nil
 }
 
 func hits(it *scene.Item, p scene.Point, slop float64) bool {
-	if labelHolds(it, p) {
+	if it.Label != nil && len(it.Label.Lines) > 0 && labelHolds(it, p) {
 		return true
 	}
 	if it.Kind == scene.Edge || (len(it.Parts) > 0 && it.Parts[0].Paint == scene.StrokeOnly && linesOnly(it)) {
-		for i := range it.Parts {
-			part := &it.Parts[i]
-			if part.Path == nil {
-				if near(part.Box, p, slop) {
-					return true
-				}
-				continue
-			}
-			sp := part.Path
-			if len(sp.Ops) == 2 && sp.Ops[0] == scene.MoveTo && sp.Ops[1] == scene.LineTo {
-				a := scene.Point{X: sp.Args[0], Y: sp.Args[1]}
-				b := scene.Point{X: sp.Args[2], Y: sp.Args[3]}
-				if p.X >= min(a.X, b.X)-slop && p.X <= max(a.X, b.X)+slop &&
-					p.Y >= min(a.Y, b.Y)-slop && p.Y <= max(a.Y, b.Y)+slop &&
-					segmentNear(a, b, p, slop) {
-					return true
-				}
-				continue
-			}
-			if !pathBoundsNear(sp, p, slop) {
-				continue
-			}
-			if pathNear(sp, p, slop) {
-				return true
-			}
-		}
-		if it.Ends[0].Type != "" || it.Ends[1].Type != "" {
-			markerSlop := maxMarkerReach + slop
-			for i := range it.Ends {
-				marker := it.Ends[i]
-				if marker.Type == "" {
-					continue
-				}
-				if math.Abs(p.X-marker.At.X) > markerSlop || math.Abs(p.Y-marker.At.Y) > markerSlop {
-					continue
-				}
-				if markerNear(marker, p, slop) {
-					return true
-				}
-			}
-		}
-		if len(it.Parts) == 0 {
-			for i := 1; i < len(it.Route); i++ {
-				if segmentNear(it.Route[i-1], it.Route[i], p, slop) {
-					return true
-				}
-			}
-		}
-		return false
+		return hitsEdge(it, p, slop)
 	}
 	if it.Box.W > 0 || it.Box.H > 0 {
 		return p.X >= it.Box.X && p.X <= it.Box.X+it.Box.W && p.Y >= it.Box.Y && p.Y <= it.Box.Y+it.Box.H
 	}
+	return hitsParts(it, p)
+}
+
+func hitsParts(it *scene.Item, p scene.Point) bool {
+	px, py := p.X, p.Y
 	for i := range it.Parts {
 		part := &it.Parts[i]
 		if part.Path != nil {
@@ -87,25 +62,78 @@ func hits(it *scene.Item, p scene.Point, slop float64) bool {
 			continue
 		}
 		b := part.Box
-		if p.X >= b.X && p.X <= b.X+b.W && p.Y >= b.Y && p.Y <= b.Y+b.H {
+		if px >= b.X && px <= b.X+b.W && py >= b.Y && py <= b.Y+b.H {
 			return true
 		}
 	}
 	return false
 }
 
+func hitsEdge(it *scene.Item, p scene.Point, slop float64) bool {
+	px, py := p.X, p.Y
+	pxLo, pxHi := px-slop, px+slop
+	pyLo, pyHi := py-slop, py+slop
+	slopSq := slop * slop
+	for i := range it.Parts {
+		part := &it.Parts[i]
+		sp := part.Path
+		if sp == nil {
+			b := part.Box
+			if pxHi >= b.X && pxLo <= b.X+b.W && pyHi >= b.Y && pyLo <= b.Y+b.H {
+				return true
+			}
+			continue
+		}
+		if len(sp.Ops) == 2 && sp.Ops[0] == scene.MoveTo && sp.Ops[1] == scene.LineTo {
+			args := sp.Args
+			ax, ay, bx, by := args[0], args[1], args[2], args[3]
+			if pxHi >= min(ax, bx) && pxLo <= max(ax, bx) &&
+				pyHi >= min(ay, by) && pyLo <= max(ay, by) &&
+				slop >= 0 && segmentNearSq(ax, ay, bx, by, px, py, slopSq) {
+				return true
+			}
+			continue
+		}
+		if !pathBoundsNear(sp, p, slop) {
+			continue
+		}
+		if pathNear(sp, p, slop) {
+			return true
+		}
+	}
+	if it.Ends[0].Type != "" || it.Ends[1].Type != "" {
+		markerSlop := maxMarkerReach + slop
+		if m := &it.Ends[0]; m.Type != "" && math.Abs(px-m.At.X) <= markerSlop && math.Abs(py-m.At.Y) <= markerSlop && markerNear(*m, p, slop) {
+			return true
+		}
+		if m := &it.Ends[1]; m.Type != "" && math.Abs(px-m.At.X) <= markerSlop && math.Abs(py-m.At.Y) <= markerSlop && markerNear(*m, p, slop) {
+			return true
+		}
+	}
+	if len(it.Parts) == 0 && slop >= 0 {
+		for i := 1; i < len(it.Route); i++ {
+			a, b := it.Route[i-1], it.Route[i]
+			if pxHi >= min(a.X, b.X) && pxLo <= max(a.X, b.X) &&
+				pyHi >= min(a.Y, b.Y) && pyLo <= max(a.Y, b.Y) &&
+				segmentNearSq(a.X, a.Y, b.X, b.Y, px, py, slopSq) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // pathBoundsNear reports whether p lies within slop of sp's control-point
-// bounding box, exiting early as soon as the points seen so far span p on both
-// axes.
+// bounding box.
 func pathBoundsNear(sp *scene.Path, p scene.Point, slop float64) bool {
 	args := sp.Args
-	if len(args) < 2 {
+	n := len(args)
+	if n < 2 {
 		return p.X >= -slop && p.X <= slop && p.Y >= -slop && p.Y <= slop
 	}
 	x0, y0 := args[0], args[1]
 	x1, y1 := x0, y0
-	px, py := p.X, p.Y
-	for i := 2; i+1 < len(args); i += 2 {
+	for i := 2; i+1 < n; i += 2 {
 		x, y := args[i], args[i+1]
 		if x < x0 {
 			x0 = x
@@ -117,11 +145,8 @@ func pathBoundsNear(sp *scene.Path, p scene.Point, slop float64) bool {
 		} else if y > y1 {
 			y1 = y
 		}
-		if px >= x0-slop && px <= x1+slop && py >= y0-slop && py <= y1+slop {
-			return true
-		}
 	}
-	return px >= x0-slop && px <= x1+slop && py >= y0-slop && py <= y1+slop
+	return p.X+slop >= x0 && p.X-slop <= x1 && p.Y+slop >= y0 && p.Y-slop <= y1
 }
 
 // markerNear reports whether p lies within slop of any part's bounding box in
@@ -335,43 +360,66 @@ func linesOnly(it *scene.Item) bool {
 
 func labelHolds(it *scene.Item, p scene.Point) bool {
 	label := it.Label
-	if label == nil || len(label.Lines) == 0 {
-		return false
-	}
 	if it.Rotate != 0 {
-		sin, cos := math.Sincos(-it.Rotate * math.Pi / 180)
-		dx, dy := p.X-it.At.X, p.Y-it.At.Y
-		p = scene.Point{X: it.At.X + dx*cos - dy*sin, Y: it.At.Y + dx*sin + dy*cos}
+		return labelHoldsRotated(it, p)
 	}
 	halfH := label.Height * 0.5
 	if p.Y < it.At.Y-halfH || p.Y > it.At.Y+halfH {
 		return false
 	}
-	var x float64
+	x := it.At.X
 	switch it.Align {
 	case scene.Start:
-		x = it.At.X
 	case scene.End:
-		x = it.At.X - label.Width
+		x -= label.Width
 	default:
-		x = it.At.X - label.Width*0.5
+		x -= label.Width * 0.5
 	}
 	return p.X >= x && p.X <= x+label.Width
+}
+
+func labelHoldsRotated(it *scene.Item, p scene.Point) bool {
+	label := it.Label
+	sin, cos := math.Sincos(-it.Rotate * math.Pi / 180)
+	dx, dy := p.X-it.At.X, p.Y-it.At.Y
+	rx := it.At.X + dx*cos - dy*sin
+	ry := it.At.Y + dx*sin + dy*cos
+	halfH := label.Height * 0.5
+	if ry < it.At.Y-halfH || ry > it.At.Y+halfH {
+		return false
+	}
+	x := it.At.X
+	switch it.Align {
+	case scene.Start:
+	case scene.End:
+		x -= label.Width
+	default:
+		x -= label.Width * 0.5
+	}
+	return rx >= x && rx <= x+label.Width
 }
 
 func near(b scene.Rect, p scene.Point, slop float64) bool {
 	return p.X >= b.X-slop && p.X <= b.X+b.W+slop && p.Y >= b.Y-slop && p.Y <= b.Y+b.H+slop
 }
 
+func segmentNearSq(ax, ay, bx, by, px, py, slopSq float64) bool {
+	dx, dy := bx-ax, by-ay
+	t := 0.0
+	if length := dx*dx + dy*dy; length > 0 {
+		t = max(0, min(1, ((px-ax)*dx+(py-ay)*dy)/length))
+	}
+	rx, ry := ax+dx*t-px, ay+dy*t-py
+	return rx*rx+ry*ry <= slopSq
+}
+
 func segmentNear(a, b, p scene.Point, slop float64) bool {
 	if !(slop >= 0) {
 		return false
 	}
-	dx, dy := b.X-a.X, b.Y-a.Y
-	t := 0.0
-	if length := dx*dx + dy*dy; length > 0 {
-		t = max(0, min(1, ((p.X-a.X)*dx+(p.Y-a.Y)*dy)/length))
+	if p.X < min(a.X, b.X)-slop || p.X > max(a.X, b.X)+slop ||
+		p.Y < min(a.Y, b.Y)-slop || p.Y > max(a.Y, b.Y)+slop {
+		return false
 	}
-	rx, ry := a.X+dx*t-p.X, a.Y+dy*t-p.Y
-	return rx*rx+ry*ry <= slop*slop
+	return segmentNearSq(a.X, a.Y, b.X, b.Y, p.X, p.Y, slop*slop)
 }

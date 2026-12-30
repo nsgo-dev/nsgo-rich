@@ -105,7 +105,6 @@ func benchMeasurer(b *testing.B) *measurer {
 }
 
 func BenchmarkLayCold(b *testing.B) {
-	m := benchMeasurer(b)
 	cases := []struct {
 		name string
 		src  string
@@ -118,7 +117,9 @@ func BenchmarkLayCold(b *testing.B) {
 	v := View{}
 	for _, tc := range cases {
 		b.Run(tc.name, func(b *testing.B) {
+			m := benchMeasurer(b)
 			b.ReportAllocs()
+			b.ResetTimer()
 			for b.Loop() {
 				layouts.Lock()
 				clear(layouts.m)
@@ -197,7 +198,6 @@ func BenchmarkPaint(b *testing.B) {
 }
 
 func BenchmarkHitTest(b *testing.B) {
-	m := benchMeasurer(b)
 	v := View{}
 	cases := []struct {
 		name string
@@ -208,6 +208,7 @@ func BenchmarkHitTest(b *testing.B) {
 	}
 	for _, tc := range cases {
 		b.Run(tc.name, func(b *testing.B) {
+			m := benchMeasurer(b)
 			l := v.lay(tc.src, 16, 640, m, nil, "")
 			if l.err != nil {
 				b.Fatal(l.err)
@@ -263,7 +264,6 @@ func BenchmarkTextViewFreshMount(b *testing.B) {
 }
 
 func BenchmarkBuildSelectableScene(b *testing.B) {
-	m := benchMeasurer(b)
 	v := View{}
 	cases := []struct {
 		name string
@@ -275,6 +275,7 @@ func BenchmarkBuildSelectableScene(b *testing.B) {
 	}
 	for _, tc := range cases {
 		b.Run(tc.name, func(b *testing.B) {
+			m := benchMeasurer(b)
 			l := v.lay(tc.src, 16, 640, m, nil, "")
 			if l.err != nil {
 				b.Fatal(l.err)
@@ -319,11 +320,6 @@ func BenchmarkPaintCustomRadius(b *testing.B) {
 }
 
 func BenchmarkExportSVG(b *testing.B) {
-	var cx *core.Scope
-	nsgotest.Start(b, func(s *core.Scope) core.Node {
-		cx = s
-		return core.View{}
-	})
 	cases := []struct {
 		name string
 		src  string
@@ -335,6 +331,11 @@ func BenchmarkExportSVG(b *testing.B) {
 	}
 	for _, tc := range cases {
 		b.Run(tc.name, func(b *testing.B) {
+			var cx *core.Scope
+			nsgotest.Start(b, func(s *core.Scope) core.Node {
+				cx = s
+				return core.View{}
+			})
 			v := View{Source: tc.src}
 			b.ReportAllocs()
 			b.ResetTimer()
@@ -357,11 +358,6 @@ func BenchmarkExportSVG(b *testing.B) {
 }
 
 func BenchmarkExportDrawing(b *testing.B) {
-	var cx *core.Scope
-	nsgotest.Start(b, func(s *core.Scope) core.Node {
-		cx = s
-		return core.View{}
-	})
 	cases := []struct {
 		name string
 		src  string
@@ -371,6 +367,11 @@ func BenchmarkExportDrawing(b *testing.B) {
 	}
 	for _, tc := range cases {
 		b.Run(tc.name, func(b *testing.B) {
+			var cx *core.Scope
+			nsgotest.Start(b, func(s *core.Scope) core.Node {
+				cx = s
+				return core.View{}
+			})
 			v := View{Source: tc.src}
 			// Warm layout cache so we measure steady-state Drawing export.
 			if _, _, err := v.Drawing(cx); err != nil {

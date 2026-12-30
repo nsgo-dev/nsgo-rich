@@ -56,26 +56,57 @@ func nearestCaret(box *untie.Box, p untie.Point) (untie.CaretStop, bool) {
 	if bestH < 0 {
 		bestH = -bestH
 	}
-	for i := 1; i < len(carets); i++ {
-		c := &carets[i]
-		var v float32
-		if py < c.Top {
-			v = c.Top - py
-		} else if py > c.Bottom {
-			v = py - c.Bottom
+	i := 1
+	if bestV > 0 {
+		loY, hiY := py-bestV, py+bestV
+		for ; i < len(carets); i++ {
+			c := &carets[i]
+			if c.Top > hiY || c.Bottom < loY {
+				continue
+			}
+			var v float32
+			if py < c.Top {
+				v = c.Top - py
+			} else if py > c.Bottom {
+				v = py - c.Bottom
+			}
+			if v > bestV {
+				continue
+			}
+			h := px - c.X
+			if h < 0 {
+				h = -h
+			}
+			if v < bestV || h < bestH || (h == bestH && betterCaret(c, best)) {
+				bestIdx = i
+				best = c
+				bestV = v
+				bestH = h
+				if bestV == 0 {
+					i++
+					break
+				}
+				loY, hiY = py-bestV, py+bestV
+			}
 		}
-		if v > bestV {
-			continue
-		}
-		h := px - c.X
-		if h < 0 {
-			h = -h
-		}
-		if v < bestV || h < bestH || (h == bestH && betterCaret(c, best)) {
-			bestIdx = i
-			best = c
-			bestV = v
-			bestH = h
+	}
+	if bestV == 0 {
+		loX, hiX := px-bestH, px+bestH
+		for ; i < len(carets); i++ {
+			c := &carets[i]
+			if py < c.Top || py > c.Bottom || c.X < loX || c.X > hiX {
+				continue
+			}
+			h := px - c.X
+			if h < 0 {
+				h = -h
+			}
+			if h < bestH || (h == bestH && betterCaret(c, best)) {
+				bestIdx = i
+				best = c
+				bestH = h
+				loX, hiX = px-bestH, px+bestH
+			}
 		}
 	}
 	return carets[bestIdx], true

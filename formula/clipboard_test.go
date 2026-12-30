@@ -4,10 +4,13 @@ import (
 	"context"
 	"encoding/xml"
 	"strings"
+	"sync"
 	"testing"
 
+	"github.com/caelyreth/untie"
 	"github.com/caelyreth/untie/mathml"
 
+	"github.com/nsgo-dev/nsgo-rich/formula/locales"
 	"github.com/nsgo-dev/nsgo/base/textview"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
@@ -290,5 +293,73 @@ func TestLayoutClipboardCachesItemAcrossFontUpgrade(t *testing.T) {
 	second := loaded.clipboard()
 	if second != first {
 		t.Fatalf("clipboard item was rebuilt after font-load upgrade")
+	}
+}
+
+func TestCachedMetaLazyAltAndClipboardReleaseExpr(t *testing.T) {
+	r := newRenderer(Fonts{Math: newCMMath})
+	key := layoutKey{source: `\frac{a^2+b^2}{\sqrt{c}}`, dialect: TeX, display: true}
+	l := r.parsed(key, true)
+	if l.meta == nil || l.meta.expr.Load() == nil {
+		t.Fatal("expected lazy cachedMeta holding parsed expr")
+	}
+	en := locales.In("en")
+	var wg sync.WaitGroup
+	var speech string
+	var clip *core.ClipboardItem
+	wg.Go(func() { speech = l.speak(en) })
+	wg.Go(func() { clip = l.clipboard() })
+	wg.Wait()
+	if speech == "" || !strings.Contains(speech, "over") {
+		t.Fatalf("unexpected lazy speech: %q", speech)
+	}
+	if clip == nil || len(clip.Representations) < 3 {
+		t.Fatalf("unexpected lazy clipboard: %+v", clip)
+	}
+	if l.meta.expr.Load() != nil {
+		t.Fatal("cachedMeta retained parsed expr after both alt and clipboard completed")
+	}
+}
+
+func TestNearestCaretParityWithUntie(t *testing.T) {
+	r := Default()
+	eng, err := r.engine()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		src  string
+		mode untie.Mode
+	}{
+		{"inline", benchInlineTeX, untie.Inline},
+		{"display", benchDisplayTeX, untie.Display},
+		{"wrapped", wrappingFormula, untie.Display},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			expr := untie.Parse(tc.src, untie.TeX, tc.mode, untie.ParseOptions{})
+			style := untie.Style{Size: referenceSize, Align: untie.AlignCenter}
+			if tc.name == "wrapped" {
+				style.MaxWidth = 600
+			}
+			box, err := eng.LayoutContextWithOptions(context.Background(), expr, style, untie.LayoutOptions{Recovery: untie.RecoveryVisible})
+			if err != nil {
+				t.Fatal(err)
+			}
+			b := box.Bounds()
+			for gx := -2; gx <= 12; gx++ {
+				for gy := -2; gy <= 12; gy++ {
+					p := untie.Point{
+						X: b.X + b.Width*float32(gx)/10,
+						Y: b.Y + b.Height*float32(gy)/10,
+					}
+					got, gotOK := nearestCaret(box, p)
+					want, wantOK := box.NearestCaret(p)
+					if gotOK != wantOK || got != want {
+						t.Fatalf("point %+v: nearestCaret = (%+v, %v), want (%+v, %v)", p, got, gotOK, want, wantOK)
+					}
+				}
+			}
+		})
 	}
 }

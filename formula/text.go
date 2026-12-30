@@ -45,7 +45,7 @@ func (r *Renderer) withSystemText(l *layout, measure func(string, core.Font) cor
 	if err != nil || box == nil {
 		return l
 	}
-	out := &layout{key: l.key, description: l.description, copy: l.copy, drawn: true}
+	out := &layout{key: l.key, description: l.description, meta: l.meta, drawn: true}
 	out.drawBox(box, texts)
 	return out
 }

@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/firede/limu/scene"
+	"github.com/firede/limu/text"
 )
 
 func TestItemAtHitsTopmostLabelsAndEdges(t *testing.T) {
@@ -126,5 +127,38 @@ func TestMarkerNearMatchesMarkerOutline(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+func TestItemAtRotatedLabelAndRouteFallback(t *testing.T) {
+	rotated := scene.Item{
+		Kind:   scene.Node,
+		At:     scene.Point{X: 50, Y: 50},
+		Rotate: 90,
+		Align:  scene.Middle,
+		Label: &text.Label{
+			Width:  40,
+			Height: 10,
+			Lines:  [][]text.Span{{{Text: "Vert", Width: 40}}},
+		},
+	}
+	routed := scene.Item{
+		Kind:  scene.Edge,
+		Route: []scene.Point{{X: 10, Y: 10}, {X: 10, Y: 90}},
+	}
+	sc := &scene.Scene{Items: []scene.Item{routed, rotated}}
+	// Vertical rotated label spans X in [45,55], Y in [30,70].
+	if got := itemAt(sc, scene.Point{X: 50, Y: 68}, 4); got != &sc.Items[1] {
+		t.Fatalf("rotated label hit = %#v, want rotated node", got)
+	}
+	if got := itemAt(sc, scene.Point{X: 68, Y: 50}, 4); got != nil {
+		t.Fatalf("outside rotated label = %#v, want nil", got)
+	}
+	// Route-only edge fallback.
+	if got := itemAt(sc, scene.Point{X: 12, Y: 50}, 4); got != &sc.Items[0] {
+		t.Fatalf("route hit = %#v, want routed edge", got)
+	}
+	if got := itemAt(sc, scene.Point{X: 25, Y: 50}, 4); got != nil {
+		t.Fatalf("route miss = %#v, want nil", got)
 	}
 }
