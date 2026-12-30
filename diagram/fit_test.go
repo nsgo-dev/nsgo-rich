@@ -118,11 +118,6 @@ func TestTextViewKeepsAnUnfittableDiagramScrollable(t *testing.T) {
 }
 
 func TestNaturalLayoutReuseMatchesBoundedLayout(t *testing.T) {
-	var m *measurer
-	nsgotest.Start(t, func(cx *core.Scope) core.Node {
-		m = newMeasurer(cx)
-		return core.View{}
-	})
 	sources := []struct {
 		name string
 		src  string
@@ -135,31 +130,34 @@ func TestNaturalLayoutReuseMatchesBoundedLayout(t *testing.T) {
 	v := View{}
 	for _, tc := range sources {
 		t.Run(tc.name, func(t *testing.T) {
-			layouts.Lock()
-			clear(layouts.m)
-			layouts.Unlock()
-			nat := v.lay(tc.src, 16, 0, m, nil, "")
-			if nat.err != nil || nat.scene == nil || !nat.naturalFits {
-				t.Fatalf("natural layout = %+v, want naturalFits=true", nat)
-			}
-			// Requesting a width >= nat.scene.Width must reuse the natural layout
-			// and match a direct limu.Layout(MaxWidth: w) call identically.
-			w := nat.scene.Width + 200
-			reused := v.lay(tc.src, 16, w, m, nil, "")
-			if reused.scene != nat.scene {
-				t.Fatalf("expected natural scene reuse at width %.1f (natural %.1f)", w, nat.scene.Width)
-			}
-			d, err := limu.Parse(tc.src, ldiagram.Options{})
-			if err != nil {
-				t.Fatal(err)
-			}
-			direct, err := d.Layout(&layout.Options{Measurer: m, FontSize: 16, MaxWidth: w, ImageSchemes: defaultImageSchemes})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if !reflect.DeepEqual(reused.scene, direct) {
-				t.Fatalf("reused natural scene differs from direct bounded layout at width %.1f", w)
-			}
+			scoped(t, func(cx *core.Scope) {
+				m := newMeasurer(cx)
+				layouts.Lock()
+				clear(layouts.m)
+				layouts.Unlock()
+				nat := v.lay(tc.src, 16, 0, m, nil, "")
+				if nat.err != nil || nat.scene == nil || !nat.naturalFits {
+					t.Fatalf("natural layout = %+v, want naturalFits=true", nat)
+				}
+				// Requesting a width >= nat.scene.Width must reuse the natural layout
+				// and match a direct limu.Layout(MaxWidth: w) call identically.
+				w := nat.scene.Width + 200
+				reused := v.lay(tc.src, 16, w, m, nil, "")
+				if reused.scene != nat.scene {
+					t.Fatalf("expected natural scene reuse at width %.1f (natural %.1f)", w, nat.scene.Width)
+				}
+				d, err := limu.Parse(tc.src, ldiagram.Options{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				direct, err := d.Layout(&layout.Options{Measurer: m, FontSize: 16, MaxWidth: w, ImageSchemes: defaultImageSchemes})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !reflect.DeepEqual(reused.scene, direct) {
+					t.Fatalf("reused natural scene differs from direct bounded layout at width %.1f", w)
+				}
+			})
 		})
 	}
 }
