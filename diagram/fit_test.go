@@ -1,8 +1,13 @@
 package diagram
 
 import (
+	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/firede/limu"
+	ldiagram "github.com/firede/limu/diagram"
+	"github.com/firede/limu/layout"
 
 	_ "github.com/nsgo-dev/nsgo"
 	"github.com/nsgo-dev/nsgo/base/textview"
@@ -109,5 +114,81 @@ func TestTextViewKeepsAnUnfittableDiagramScrollable(t *testing.T) {
 	}
 	if scroll == nil || diagram.Frame.Size.Width <= scroll.Frame.Size.Width || scroll.Content.Width < diagram.Frame.Size.Width {
 		t.Fatalf("an unbreakable label lost its horizontal scroll: diagram %+v, scroll %+v", diagram.Frame, scroll)
+	}
+}
+
+func TestNaturalLayoutReuseMatchesBoundedLayout(t *testing.T) {
+	var m *measurer
+	nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		m = newMeasurer(cx)
+		return core.View{}
+	})
+	sources := []struct {
+		name string
+		src  string
+	}{
+		{"flowchart", flowchart},
+		{"state", "stateDiagram-v2\n  [*] --> Idle\n  Idle --> Active\n  Active --> [*]"},
+		{"er", "erDiagram\n  USER ||--o{ ORDER : places"},
+		{"class", "classDiagram\n  Animal <|-- Duck\n  Animal : +int age"},
+	}
+	v := View{}
+	for _, tc := range sources {
+		t.Run(tc.name, func(t *testing.T) {
+			layouts.Lock()
+			clear(layouts.m)
+			layouts.Unlock()
+			nat := v.lay(tc.src, 16, 0, m, nil, "")
+			if nat.err != nil || nat.scene == nil || !nat.naturalFits {
+				t.Fatalf("natural layout = %+v, want naturalFits=true", nat)
+			}
+			// Requesting a width >= nat.scene.Width must reuse the natural layout
+			// and match a direct limu.Layout(MaxWidth: w) call identically.
+			w := nat.scene.Width + 200
+			reused := v.lay(tc.src, 16, w, m, nil, "")
+			if reused.scene != nat.scene {
+				t.Fatalf("expected natural scene reuse at width %.1f (natural %.1f)", w, nat.scene.Width)
+			}
+			d, err := limu.Parse(tc.src, ldiagram.Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			direct, err := d.Layout(&layout.Options{Measurer: m, FontSize: 16, MaxWidth: w, ImageSchemes: defaultImageSchemes})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(reused.scene, direct) {
+				t.Fatalf("reused natural scene differs from direct bounded layout at width %.1f", w)
+			}
+		})
+	}
+}
+
+func TestStreamingDiagramGrowsAndReflowsWhenClamped(t *testing.T) {
+	steps := []string{
+		"flowchart LR\n  A[Start]",
+		"flowchart LR\n  A[Start] --> B[Check] --> C[Run]",
+		wideFlowchart,
+	}
+	var src *core.Signal[string]
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		src = core.NewSignal(cx, steps[0])
+		return core.View{Style: core.Style{Width: core.Pt(400)}, Children: []core.Node{
+			View{TestID: "stream", SourceFunc: src.Get},
+		}}
+	}, nsgotest.Size(800, 1000))
+	s0 := app.Find("id:stream").Frame.Size
+	app.Post(func() { src.Set(steps[1]) })
+	app.Settle()
+	s1 := app.Find("id:stream").Frame.Size
+	if s1.Width <= s0.Width || s1.Width > 400 || s1.Width <= s1.Height {
+		t.Fatalf("growing streaming diagram did not expand horizontally: s0=%+v s1=%+v", s0, s1)
+	}
+	// Exceeding the 400pt container must still reflow vertically.
+	app.Post(func() { src.Set(steps[2]) })
+	app.Settle()
+	s2 := app.Find("id:stream").Frame.Size
+	if s2.Width > 400 || s2.Height <= s2.Width {
+		t.Fatalf("wide streaming diagram did not reflow inside 400pt container: %+v", s2)
 	}
 }

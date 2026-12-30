@@ -142,21 +142,26 @@ func (v View) Drawing(cx *core.Scope) (*core.Drawing, core.Size, error) {
 	d := cx.NewDrawing()
 	bg := color(th.Bg, 1)
 	if l.compiled != nil {
-		l.compiled.init(l.scene)
-		if !l.compiled.hasIconsOrImages && !l.compiled.hasDynamicLabels {
-			if rec := l.compiled.cachedDrawingFor(l.scene, th, dark); rec != nil {
-				d.Ops = slices.Grow(d.Ops, len(rec.Ops)+4)
-				d.SetFillColor(bg).BeginPath().Rect(0, 0, float32(full.Width), float32(full.Height)).Fill()
-				d.AppendDrawing(rec)
-				return d, full, nil
-			}
+		if rec, _ := l.compiled.cachedDrawingFor(l.scene, th, dark); rec != nil {
+			d.Ops = slices.Grow(d.Ops, len(rec.Ops)+4)
+			d.SetFillColor(bg).BeginPath().Rect(0, 0, float32(full.Width), float32(full.Height)).Fill()
+			d.AppendDrawing(rec)
+			return d, full, nil
 		}
-		if need := l.compiled.opsCapacity(); need > 0 {
-			d.Ops = slices.Grow(d.Ops, need+4)
+		need := l.compiled.opsCapacity()
+		if need <= 0 {
+			need = len(l.scene.Items)*12 + 16
 		}
+		d.Ops = slices.Grow(d.Ops, need+4)
 	}
 	d.SetFillColor(bg).BeginPath().Rect(0, 0, float32(full.Width), float32(full.Height)).Fill()
-	paintTheme(cx, d, l.scene, l.compiled, th, dark, m, icons, nil, bg, true)
+	// Avoid double-incrementing paints[slot] since cachedDrawingFor already ran above.
+	paintTheme(cx, d, l.scene, nil, th, dark, m, icons, nil, bg, true)
+	if l.compiled != nil {
+		if wrote := int32(len(d.Ops) - 4); wrote > l.compiled.lastOps.Load() {
+			l.compiled.lastOps.Store(wrote)
+		}
+	}
 	return d, full, nil
 }
 
