@@ -161,17 +161,6 @@ type itemPaintWire struct {
 	Exp  bool         `json:"e,omitempty"`
 }
 
-type itemNodeWire struct {
-	Idx int             `json:"i"`
-	ID  identity.NodeID `json:"n"`
-}
-
-type itemRefWire struct {
-	Idx   int    `json:"i"`
-	Font  string `json:"f,omitempty"`
-	Glyph uint16 `json:"g,omitempty"`
-}
-
 // boxWire carries the Untie display.Box fields needed across the browser Web
 // Worker boundary in flat JSON arrays so github.com/segmentio/encoding/json
 // avoids per-segment/per-item object key overhead and decodes into flat slabs.
@@ -183,14 +172,16 @@ type boxWire struct {
 	AxisHeight float32 `json:"ax,omitempty"`
 	Overflow   float32 `json:"ov,omitempty"`
 
-	ItemCount   int             `json:"ic,omitempty"`
-	ItemKinds   []byte          `json:"ik,omitempty"`
-	ItemPathIdx []int           `json:"ip,omitempty"`
-	ItemFloats  []float32       `json:"if,omitempty"`
-	ItemRules   []itemRuleWire  `json:"ir,omitempty"`
-	ItemPaints  []itemPaintWire `json:"ia,omitempty"`
-	ItemNodes   []itemNodeWire  `json:"in,omitempty"`
-	ItemRefs    []itemRefWire   `json:"ig,omitempty"`
+	ItemCount   int               `json:"ic,omitempty"`
+	ItemKinds   []byte            `json:"ik,omitempty"`
+	ItemPathIdx []int             `json:"ip,omitempty"`
+	ItemFloats  []float32         `json:"if,omitempty"`
+	ItemRules   []itemRuleWire    `json:"ir,omitempty"`
+	ItemPaints  []itemPaintWire   `json:"ia,omitempty"`
+	ItemNodes   []identity.NodeID `json:"in,omitempty"`
+	FontIDs     []string          `json:"fi,omitempty"`
+	ItemFontIdx []int             `json:"ifn,omitempty"`
+	ItemGlyphs  []uint16          `json:"igl,omitempty"`
 
 	PathSegLens []int     `json:"pl,omitempty"`
 	PathBounds  []float32 `json:"pb,omitempty"`
@@ -260,8 +251,10 @@ func (w *boxWire) reset() {
 	w.ItemRules = w.ItemRules[:0]
 	w.ItemPaints = w.ItemPaints[:0]
 	w.ItemNodes = w.ItemNodes[:0]
-	clear(w.ItemRefs)
-	w.ItemRefs = w.ItemRefs[:0]
+	clear(w.FontIDs)
+	w.FontIDs = w.FontIDs[:0]
+	w.ItemFontIdx = w.ItemFontIdx[:0]
+	w.ItemGlyphs = w.ItemGlyphs[:0]
 	w.PathSegLens = w.PathSegLens[:0]
 	w.PathBounds = w.PathBounds[:0]
 	w.PathOps = w.PathOps[:0]
@@ -294,6 +287,9 @@ func encodeBox(box *untie.Box) []byte {
 		w.ItemKinds = slices.Grow(w.ItemKinds, n)[:n]
 		w.ItemPathIdx = slices.Grow(w.ItemPathIdx, n)[:n]
 		w.ItemFloats = slices.Grow(w.ItemFloats, n*7)[:n*7]
+		hasNodes := false
+		hasFonts := false
+		hasGlyphs := false
 		for i := range box.Items {
 			it := &box.Items[i]
 			w.ItemKinds[i] = byte(it.Kind)
@@ -316,10 +312,47 @@ func encodeBox(box *untie.Box) []byte {
 				})
 			}
 			if it.NodeID != 0 {
-				w.ItemNodes = append(w.ItemNodes, itemNodeWire{Idx: i, ID: it.NodeID})
+				hasNodes = true
 			}
-			if it.FontID != "" || it.Glyph != 0 {
-				w.ItemRefs = append(w.ItemRefs, itemRefWire{Idx: i, Font: it.FontID, Glyph: it.Glyph})
+			if it.FontID != "" {
+				hasFonts = true
+			}
+			if it.Glyph != 0 {
+				hasGlyphs = true
+			}
+		}
+		if hasNodes {
+			w.ItemNodes = slices.Grow(w.ItemNodes, n)[:n]
+			for i := range box.Items {
+				w.ItemNodes[i] = box.Items[i].NodeID
+			}
+		}
+		if hasFonts {
+			w.ItemFontIdx = slices.Grow(w.ItemFontIdx, n)[:n]
+			for i := range box.Items {
+				fid := box.Items[i].FontID
+				if fid == "" {
+					w.ItemFontIdx[i] = 0
+					continue
+				}
+				idx := 0
+				for j, existing := range w.FontIDs {
+					if existing == fid {
+						idx = j + 1
+						break
+					}
+				}
+				if idx == 0 {
+					w.FontIDs = append(w.FontIDs, fid)
+					idx = len(w.FontIDs)
+				}
+				w.ItemFontIdx[i] = idx
+			}
+		}
+		if hasGlyphs {
+			w.ItemGlyphs = slices.Grow(w.ItemGlyphs, n)[:n]
+			for i := range box.Items {
+				w.ItemGlyphs[i] = box.Items[i].Glyph
 			}
 		}
 	}
@@ -431,18 +464,39 @@ func decodeBox(data []byte) (*untie.Box, error) {
 		return nil, errInvalidBoxWire
 	}
 	if n := w.ItemCount; n > 0 {
-		if len(w.ItemKinds) != n || len(w.ItemPathIdx) != n || len(w.ItemFloats) != n*7 {
+		if len(w.ItemKinds) != n || len(w.ItemPathIdx) != n || len(w.ItemFloats) != n*7 ||
+			(len(w.ItemNodes) != 0 && len(w.ItemNodes) != n) ||
+			(len(w.ItemFontIdx) != 0 && len(w.ItemFontIdx) != n) ||
+			(len(w.ItemGlyphs) != 0 && len(w.ItemGlyphs) != n) {
 			return nil, errInvalidBoxWire
 		}
 		items := make([]display.Item, n)
+		hasNodes := len(w.ItemNodes) > 0
+		hasFonts := len(w.ItemFontIdx) > 0
+		hasGlyphs := len(w.ItemGlyphs) > 0
+		fontIDs := w.FontIDs
 		for i := range n {
 			f := w.ItemFloats[i*7 : i*7+7]
-			items[i] = display.Item{
-				Kind:      display.ItemKind(w.ItemKinds[i]),
-				PathIndex: w.ItemPathIdx[i],
-				Bound:     geometry.Rect{X: f[0], Y: f[1], Width: f[2], Height: f[3]},
-				At:        geometry.Point{X: f[4], Y: f[5]},
-				Em:        f[6],
+			it := &items[i]
+			it.Kind = display.ItemKind(w.ItemKinds[i])
+			it.PathIndex = w.ItemPathIdx[i]
+			it.Bound = geometry.Rect{X: f[0], Y: f[1], Width: f[2], Height: f[3]}
+			it.At = geometry.Point{X: f[4], Y: f[5]}
+			it.Em = f[6]
+			if hasNodes {
+				it.NodeID = w.ItemNodes[i]
+			}
+			if hasFonts {
+				fi := w.ItemFontIdx[i]
+				if fi < 0 || fi > len(fontIDs) {
+					return nil, errInvalidBoxWire
+				}
+				if fi > 0 {
+					it.FontID = fontIDs[fi-1]
+				}
+			}
+			if hasGlyphs {
+				it.Glyph = w.ItemGlyphs[i]
 			}
 		}
 		for _, r := range w.ItemRules {
@@ -466,19 +520,6 @@ func decodeBox(data []byte) (*untie.Box, error) {
 					A: uint8(p.RGBA),
 				},
 			}
-		}
-		for _, nd := range w.ItemNodes {
-			if nd.Idx < 0 || nd.Idx >= n {
-				return nil, errInvalidBoxWire
-			}
-			items[nd.Idx].NodeID = nd.ID
-		}
-		for _, rf := range w.ItemRefs {
-			if rf.Idx < 0 || rf.Idx >= n {
-				return nil, errInvalidBoxWire
-			}
-			items[rf.Idx].FontID = rf.Font
-			items[rf.Idx].Glyph = rf.Glyph
 		}
 		box.Items = items
 	}

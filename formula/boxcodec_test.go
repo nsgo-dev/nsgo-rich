@@ -151,6 +151,9 @@ func TestRequestCodecsRoundTripAndRejectTruncated(t *testing.T) {
 	// Reject malformed wire payloads with mismatched array lengths or invalid ops.
 	for _, bad := range []string{
 		`{"ic":2,"ik":"AA=="}`,
+		`{"ic":2,"ik":"AAA=","ip":[0,0],"if":[0,0,0,0,0,0,0,0,0,0,0,0,0,0],"in":[1]}`,
+		`{"ic":1,"ik":"AA==","ip":[0],"if":[0,0,0,0,0,0,0],"fi":["m"],"ifn":[2]}`,
+		`{"ic":2,"ik":"AAA=","ip":[0,0],"if":[0,0,0,0,0,0,0,0,0,0,0,0,0,0],"igl":[1]}`,
 		`{"pl":[1],"pb":[0,0,1,1],"po":"BQ=="}`,
 		`{"hk":"AA==","hi":[0,1]}`,
 		`{"cs":[0],"cp":[1,2]}`,

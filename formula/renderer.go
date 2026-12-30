@@ -129,12 +129,64 @@ func (key layoutKey) style() untie.Style {
 	return untie.Style{Size: referenceSize, MaxWidth: key.maxWidth, Align: untie.AlignCenter}
 }
 
-// cachedCopy lazily builds and caches a formula's ClipboardItem (including Presentation MathML) once per cached layout.
-// expr holds the already-parsed *untie.Expr until the first clipboard build consumes and clears it, avoiding a duplicate parse.
-type cachedCopy struct {
-	once sync.Once
-	expr atomic.Pointer[untie.Expr]
-	item core.ClipboardItem
+// cachedMeta lazily builds and caches a formula's AltDescription and
+// ClipboardItem (including Presentation MathML) once per cached layout,
+// sharing the already-parsed *untie.Expr between both and releasing it once
+// both have completed so no duplicate parse is needed.
+type cachedMeta struct {
+	expr      atomic.Pointer[untie.Expr]
+	remaining atomic.Int32
+
+	altOnce sync.Once
+	desc    *display.AltDescription
+
+	copyOnce sync.Once
+	item     core.ClipboardItem
+}
+
+func newCachedMeta(expr *untie.Expr, eagerDesc *display.AltDescription) *cachedMeta {
+	m := &cachedMeta{desc: eagerDesc}
+	m.expr.Store(expr)
+	if eagerDesc != nil {
+		m.remaining.Store(1)
+	} else {
+		m.remaining.Store(2)
+	}
+	return m
+}
+
+func (m *cachedMeta) releaseExpr() {
+	if m.remaining.Add(-1) == 0 {
+		m.expr.Store(nil)
+	}
+}
+
+func (m *cachedMeta) description() *display.AltDescription {
+	if m == nil {
+		return nil
+	}
+	if m.desc != nil {
+		return m.desc
+	}
+	m.altOnce.Do(func() {
+		if expr := m.expr.Load(); expr != nil {
+			m.desc = expr.Alt().Description
+		}
+		m.releaseExpr()
+	})
+	return m.desc
+}
+
+func (m *cachedMeta) clipboard(key layoutKey) *core.ClipboardItem {
+	m.copyOnce.Do(func() {
+		if expr := m.expr.Load(); expr != nil {
+			m.item = clipboardItemFromExpr(expr, key.source, key.dialect, key.display)
+		} else {
+			m.item = ClipboardItem(key.source, key.dialect, key.display)
+		}
+		m.releaseExpr()
+	})
+	return &m.item
 }
 
 type cachedSpeech struct {
@@ -147,15 +199,15 @@ type layout struct {
 	key layoutKey
 	em  core.EmBox
 	box *untie.Box
-	// description is what assistive technology reads, nil when the formula has none.
+	// description is populated eagerly for unloaded (!drawn) layouts; drawn layouts compute it lazily via meta.
 	description *display.AltDescription
 	// speech caches the spoken description for the most recently queried locale.
 	speech   atomic.Pointer[cachedSpeech]
 	runs     []paintRun
 	estOps   int
 	hasRules bool
-	// copy caches the formula's clipboard representations across mounts and font-load upgrades.
-	copy *cachedCopy
+	// meta lazily caches the formula's AltDescription and clipboard representations across mounts and font-load upgrades.
+	meta *cachedMeta
 	// textExpr is retained only when a platform must supply missing text runs.
 	textExpr *untie.Expr
 	missing  []untie.MissingFallback
@@ -172,7 +224,11 @@ func (l *layout) speak(msgs locales.Messages) string {
 	if c := l.speech.Load(); c != nil && c.msgs == msgs {
 		return c.text
 	}
-	text := speak(msgs, l.description)
+	desc := l.description
+	if desc == nil {
+		desc = l.meta.description()
+	}
+	text := speak(msgs, desc)
 	l.speech.Store(&cachedSpeech{msgs: msgs, text: text})
 	return text
 }
@@ -181,18 +237,11 @@ func (l *layout) clipboard() *core.ClipboardItem {
 	if l == nil || l.key.source == "" {
 		return nil
 	}
-	if l.copy == nil {
+	if l.meta == nil {
 		item := ClipboardItem(l.key.source, l.key.dialect, l.key.display)
 		return &item
 	}
-	l.copy.once.Do(func() {
-		if expr := l.copy.expr.Swap(nil); expr != nil {
-			l.copy.item = clipboardItemFromExpr(expr, l.key.source, l.key.dialect, l.key.display)
-		} else {
-			l.copy.item = ClipboardItem(l.key.source, l.key.dialect, l.key.display)
-		}
-	})
-	return &l.copy.item
+	return l.meta.clipboard(l.key)
 }
 
 // paintRun is a glyph path, a rule or one system text run, filled in one paint. Rules keep their snapping axis until drawing knows the final font size and display density.
@@ -244,24 +293,24 @@ func (r *Renderer) parsed(key layoutKey, draw bool) *layout {
 		return l
 	}
 	// Made outside the lock: another goroutine may make the same, and the last stays.
-	var prevCopy *cachedCopy
+	var prevMeta *cachedMeta
 	if l != nil {
-		prevCopy = l.copy
+		prevMeta = l.meta
 	}
 	l = r.make(key, draw)
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if el, ok := r.entries[key]; ok {
-		if prev := el.Value.(*layout); prev != nil && prev.copy != nil {
-			l.copy = prev.copy
-		} else if prevCopy != nil {
-			l.copy = prevCopy
+		if prev := el.Value.(*layout); prev != nil && prev.meta != nil {
+			l.meta = prev.meta
+		} else if prevMeta != nil {
+			l.meta = prevMeta
 		}
 		el.Value = l
 		r.order.MoveToFront(el)
 	} else {
-		if prevCopy != nil {
-			l.copy = prevCopy
+		if prevMeta != nil {
+			l.meta = prevMeta
 		}
 		r.entries[key] = r.order.PushFront(l)
 		for r.order.Len() > cacheSize {
@@ -285,12 +334,14 @@ func (r *Renderer) make(key layoutKey, draw bool) *layout {
 	expr := untie.Parse(key.source, dialect, mode, untie.ParseOptions{})
 	l := &layout{key: key}
 	// Wrapped display layouts (maxWidth > 0) inherit their label and clipboard
-	// data from the natural layout, so skip building AltDescription and copy cache.
+	// data from the natural layout, so skip building AltDescription and metadata cache.
 	if key.maxWidth == 0 {
-		l.description = expr.Alt().Description
-		cc := &cachedCopy{}
-		cc.expr.Store(expr)
-		l.copy = cc
+		if !draw {
+			l.description = expr.Alt().Description
+			l.meta = newCachedMeta(expr, l.description)
+		} else {
+			l.meta = newCachedMeta(expr, nil)
+		}
 	}
 	if !draw {
 		return l

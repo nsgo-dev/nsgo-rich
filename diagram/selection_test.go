@@ -337,13 +337,20 @@ func TestSelectableFormattedAndMultilineLabels(t *testing.T) {
 
 func TestSortSelectableLabelsReadingOrder(t *testing.T) {
 	labels := []selectableLabel{
-		{plain: "Done", sortTop: 50, sortBottom: 74, sortLeft: 200, sortCenterY: 62, lineHeight: 24, index: 0},
-		{plain: "Start", sortTop: 50, sortBottom: 74, sortLeft: 20, sortCenterY: 62, lineHeight: 24, index: 1},
-		{plain: "Title", sortTop: 8, sortBottom: 32, sortLeft: 90, sortCenterY: 20, lineHeight: 24, index: 2},
-		{plain: "yes", sortTop: 52, sortBottom: 72, sortLeft: 110, sortCenterY: 62, lineHeight: 20, index: 3},
-		{plain: "Footer", sortTop: 120, sortBottom: 144, sortLeft: 10, sortCenterY: 132, lineHeight: 24, index: 4},
+		{plain: "Done", lineHeight: 24},
+		{plain: "Start", lineHeight: 24},
+		{plain: "Title", lineHeight: 24},
+		{plain: "yes", lineHeight: 20},
+		{plain: "Footer", lineHeight: 24},
 	}
-	sortSelectableLabels(labels)
+	keys := []sortLabelKey{
+		{top: 50, bottom: 74, left: 200, centerY: 62, lineH: 24, index: 0, labelIdx: 0},
+		{top: 50, bottom: 74, left: 20, centerY: 62, lineH: 24, index: 1, labelIdx: 1},
+		{top: 8, bottom: 32, left: 90, centerY: 20, lineH: 24, index: 2, labelIdx: 2},
+		{top: 52, bottom: 72, left: 110, centerY: 62, lineH: 20, index: 3, labelIdx: 3},
+		{top: 120, bottom: 144, left: 10, centerY: 132, lineH: 24, index: 4, labelIdx: 4},
+	}
+	sortSelectableLabels(labels, keys)
 	got := make([]string, len(labels))
 	for i, l := range labels {
 		got[i] = l.plain
