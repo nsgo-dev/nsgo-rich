@@ -43,34 +43,45 @@ func nearestCaret(box *untie.Box, p untie.Point) (untie.CaretStop, bool) {
 		return untie.CaretStop{}, false
 	}
 	carets := box.CaretStops
-	best := carets[0]
-	bestV, bestH := caretDist(best, p)
+	px, py := p.X, p.Y
+	bestIdx := 0
+	best := &carets[0]
+	var bestV float32
+	if py < best.Top {
+		bestV = best.Top - py
+	} else if py > best.Bottom {
+		bestV = py - best.Bottom
+	}
+	bestH := px - best.X
+	if bestH < 0 {
+		bestH = -bestH
+	}
 	for i := 1; i < len(carets); i++ {
-		c := carets[i]
-		v, h := caretDist(c, p)
-		if v < bestV || (v == bestV && (h < bestH || (h == bestH && betterCaret(c, best)))) {
+		c := &carets[i]
+		var v float32
+		if py < c.Top {
+			v = c.Top - py
+		} else if py > c.Bottom {
+			v = py - c.Bottom
+		}
+		if v > bestV {
+			continue
+		}
+		h := px - c.X
+		if h < 0 {
+			h = -h
+		}
+		if v < bestV || h < bestH || (h == bestH && betterCaret(c, best)) {
+			bestIdx = i
 			best = c
 			bestV = v
 			bestH = h
 		}
 	}
-	return best, true
+	return carets[bestIdx], true
 }
 
-func caretDist(c untie.CaretStop, p untie.Point) (vertical, horizontal float32) {
-	if p.Y < c.Top {
-		vertical = c.Top - p.Y
-	} else if p.Y > c.Bottom {
-		vertical = p.Y - c.Bottom
-	}
-	horizontal = p.X - c.X
-	if horizontal < 0 {
-		horizontal = -horizontal
-	}
-	return vertical, horizontal
-}
-
-func betterCaret(a, b untie.CaretStop) bool {
+func betterCaret(a, b *untie.CaretStop) bool {
 	if a.Source != b.Source {
 		return a.Source < b.Source
 	}

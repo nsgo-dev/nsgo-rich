@@ -362,22 +362,91 @@ func (c *compiledScene) init(sc *scene.Scene) {
 	})
 }
 
+func makeInkLook(th *style.Theme, dark bool, inkLook *style.Look, inkTheme *style.Theme) *style.Look {
+	if th.Bg.A >= 255 {
+		return nil
+	}
+	*inkTheme = *th
+	base := &defaultLightTheme
+	if dark {
+		base = &defaultDarkTheme
+	}
+	inkTheme.Bg = style.Of(inkTheme.Bg).Over(style.Bg).Color(base)
+	*inkLook = style.Look{Theme: inkTheme}
+	return inkLook
+}
+
+func resolveItemStyle(look, ink *style.Look, it *scene.Item, dashBuf []float32, out *resolvedItem) {
+	s := look.Resolve(string(it.Role), it.Style, it.Author)
+	if ink != nil {
+		picked := ink.Resolve(string(it.Role), it.Style, it.Author)
+		s.Text = picked.Text
+		if it.Style.Ground.Visible() {
+			s.Stroke, s.Marker = picked.Stroke, picked.Marker
+		}
+		// Stripes on a fill the author sets are picked to stand out less than the ink on it.
+		if _, ok := ink.Shade(it.Author); ok {
+			s.Shade = picked.Shade
+		}
+		// A halo laid over the background is opaque, so a clear one would mix in as black.
+		if it.Style.Halo.Base() != 0 {
+			s.Halo = picked.Halo
+		}
+	}
+	var dash []float32
+	if len(s.Dash) > 0 {
+		_, dash = appendDashes(dashBuf[:0], s.Dash)
+	}
+	*out = resolvedItem{
+		fill:        color(s.Fill, s.Opacity),
+		stroke:      color(s.Stroke, s.Opacity),
+		line:        color(s.Line, s.Opacity),
+		hollow:      color(s.Hollow, s.Opacity),
+		shade:       color(shade(s.Shade, it.Author.Fill.Set()), s.Opacity),
+		marker:      color(s.Marker, s.Opacity),
+		text:        color(s.Text, s.Opacity),
+		textOpaque:  color(s.Text, 1),
+		halo:        color(s.Halo, s.Opacity),
+		strokeWidth: float32(s.StrokeWidth),
+		haloWidth:   float32(s.HaloWidth),
+		opacity:     float32(s.Opacity),
+		radius:      s.Radius,
+		lineCap:     lineCap(s.Cap),
+		lineJoin:    lineJoin(s.Join),
+		dash:        dash,
+	}
+}
+
+// sceneIsStatic reports whether sc can be recorded into an immutable per-theme
+// drawing (no pictures/icons and no unmeasured dynamic label spans).
+func sceneIsStatic(sc *scene.Scene) bool {
+	for i := range sc.Items {
+		it := &sc.Items[i]
+		if it.Picture != nil {
+			return false
+		}
+		if l := it.Label; l != nil && len(l.Lines) > 0 {
+			for _, line := range l.Lines {
+				for _, sp := range line {
+					if sp.Icon != "" {
+						return false
+					}
+					if sp.Text != "" && sp.Width == 0 {
+						return false
+					}
+				}
+			}
+		}
+	}
+	return true
+}
+
 func resolveSceneItems(sc *scene.Scene, th *style.Theme, dark bool) []resolvedItem {
 	look := style.Look{Theme: th}
 	// limu picks ink between Fg and Bg by contrast, ignoring alpha, so a background that is not opaque would draw labels and lines that barely show, or none. ink picks and draws them with the background laid over the appearance's instead; look keeps the actual one for patches, hollow markers and separators.
-	var ink *style.Look
 	var inkLook style.Look
 	var inkTheme style.Theme
-	if th.Bg.A < 255 {
-		inkTheme = *th
-		base := &defaultLightTheme
-		if dark {
-			base = &defaultDarkTheme
-		}
-		inkTheme.Bg = style.Of(inkTheme.Bg).Over(style.Bg).Color(base)
-		inkLook = style.Look{Theme: &inkTheme}
-		ink = &inkLook
-	}
+	ink := makeInkLook(th, dark, &inkLook, &inkTheme)
 	out := make([]resolvedItem, len(sc.Items))
 	var dashSlab []float32
 	for i := range sc.Items {
@@ -439,26 +508,27 @@ func (c *compiledScene) resolvedFor(sc *scene.Scene, th *style.Theme, dark bool)
 
 // recordDrawing records sc painted with th into an immutable cached drawing
 // for slot (0 = light, 1 = dark) so repeated paints replay via AppendDrawing
-// without re-running the painter or allocating dashes.
+// without re-running the painter or allocating slabs.
 func (c *compiledScene) recordDrawing(sc *scene.Scene, th *style.Theme, dark bool, slot int) *core.Drawing {
 	rec := core.NewDrawing(nil)
-	if need := c.opsCapacity(); need > 0 {
-		rec.Ops = slices.Grow(rec.Ops, need)
+	need := c.opsCapacity()
+	if need <= 0 {
+		need = len(sc.Items)*12 + 16
 	}
-	rItems := c.resolvedFor(sc, th, dark)
-	cItems := c.items
-	partSlab := c.partSlab
-	endSlab := c.endSlab
-	pathOpSlab := c.pathOpSlab
-	labelSlab := c.labelSlab
+	rec.Ops = slices.Grow(rec.Ops, need)
+	look := style.Look{Theme: th}
+	var inkLook style.Look
+	var inkTheme style.Theme
+	ink := makeInkLook(th, dark, &inkLook, &inkTheme)
+	var rs resolvedItem
+	var dashStack [8]float32
 	p := painter{d: rec}
 	for i := range sc.Items {
 		it := &sc.Items[i]
-		rs := &rItems[i]
-		ci := &cItems[i]
-		p.parts(it, ci, partSlab, pathOpSlab, rs)
-		p.ends(it, ci, endSlab, pathOpSlab, rs)
-		p.label(it, ci, labelSlab, rs)
+		resolveItemStyle(&look, ink, it, dashStack[:0], &rs)
+		p.parts(it, nil, nil, nil, &rs)
+		p.ends(it, nil, nil, nil, &rs)
+		p.label(it, nil, nil, &rs)
 	}
 	if wrote := int32(len(rec.Ops)); wrote > c.lastOps.Load() {
 		c.lastOps.Store(wrote)
@@ -470,19 +540,20 @@ func (c *compiledScene) recordDrawing(sc *scene.Scene, th *style.Theme, dark boo
 // cachedDrawingFor returns a cached recording for (th, dark) once this scene
 // has been painted at least three times, so one-shot and streaming diagrams
 // (which typically paint once or twice across a resize) never pay an extra
-// recording allocation.
-func (c *compiledScene) cachedDrawingFor(sc *scene.Scene, th *style.Theme, dark bool) *core.Drawing {
+// recording or slab compilation allocation.
+func (c *compiledScene) cachedDrawingFor(sc *scene.Scene, th *style.Theme, dark bool) (*core.Drawing, int32) {
 	slot := 0
 	if dark {
 		slot = 1
 	}
 	if cur := c.drawings[slot].Load(); cur != nil && cur.theme == *th {
-		return cur.d
+		return cur.d, 3
 	}
-	if c.paints[slot].Add(1) >= 3 {
-		return c.recordDrawing(sc, th, dark, slot)
+	n := c.paints[slot].Add(1)
+	if n >= 3 && sceneIsStatic(sc) {
+		return c.recordDrawing(sc, th, dark, slot), n
 	}
-	return nil
+	return nil, n
 }
 
 type labelRun struct {
@@ -527,35 +598,71 @@ func paint(cx *core.Scope, d *core.Drawing, sc *scene.Scene, compiled *compiledS
 }
 
 func paintTheme(cx *core.Scope, d *core.Drawing, sc *scene.Scene, compiled *compiledScene, th *style.Theme, dark bool, m *measurer, icons map[string]*core.SVG, images map[string]core.Size, initFill core.Color, hasInitFill bool) {
+	var paintCount int32
 	if compiled != nil {
-		compiled.init(sc)
-		if !compiled.hasIconsOrImages && !compiled.hasDynamicLabels {
-			if rec := compiled.cachedDrawingFor(sc, th, dark); rec != nil {
-				d.AppendDrawing(rec)
-				return
-			}
+		var rec *core.Drawing
+		rec, paintCount = compiled.cachedDrawingFor(sc, th, dark)
+		if rec != nil {
+			d.AppendDrawing(rec)
+			return
 		}
 	}
 	opsBefore := len(d.Ops)
-	var cItems []compiledItem
-	var partSlab []compiledPart
-	var endSlab []compiledEnd
-	var pathOpSlab []core.DrawOp
-	var labelSlab []compiledLabelRun
-	var rItems []resolvedItem
-	if compiled != nil {
-		if need := compiled.opsCapacity(); need > 0 && cap(d.Ops)-opsBefore < need {
+	// On one-shot and first-two paints (streaming diagrams, initial mounts) or
+	// when compiled is nil, paint directly from sc resolving styles on the stack
+	// to avoid allocating compiledScene slabs and resolvedScene slices.
+	if compiled == nil || paintCount < 3 {
+		need := len(sc.Items)*12 + 16
+		if compiled != nil {
+			if capHint := compiled.opsCapacity(); capHint > 0 {
+				need = capHint
+			}
+		}
+		if cap(d.Ops)-opsBefore < need {
 			d.Ops = slices.Grow(d.Ops, need)
 		}
-		cItems = compiled.items
-		partSlab = compiled.partSlab
-		endSlab = compiled.endSlab
-		pathOpSlab = compiled.pathOpSlab
-		labelSlab = compiled.labelSlab
-		rItems = compiled.resolvedFor(sc, th, dark)
-	} else {
-		rItems = resolveSceneItems(sc, th, dark)
+		look := style.Look{Theme: th}
+		var inkLook style.Look
+		var inkTheme style.Theme
+		ink := makeInkLook(th, dark, &inkLook, &inkTheme)
+		var rs resolvedItem
+		var dashStack [8]float32
+		p := painter{
+			cx:        cx,
+			d:         d,
+			m:         m,
+			icons:     icons,
+			images:    images,
+			fillColor: initFill,
+			fillInit:  hasInitFill,
+		}
+		for i := range sc.Items {
+			it := &sc.Items[i]
+			resolveItemStyle(&look, ink, it, dashStack[:0], &rs)
+			p.parts(it, nil, nil, nil, &rs)
+			p.ends(it, nil, nil, nil, &rs)
+			p.picture(it, &rs)
+			p.label(it, nil, nil, &rs)
+		}
+		if compiled != nil {
+			if wrote := int32(len(d.Ops) - opsBefore); wrote > compiled.lastOps.Load() {
+				compiled.lastOps.Store(wrote)
+			}
+		}
+		return
 	}
+	// Repeated paints of scenes with icons/images or dynamic labels use
+	// precompiled slabs and cached theme styles.
+	compiled.init(sc)
+	if need := compiled.opsCapacity(); need > 0 && cap(d.Ops)-opsBefore < need {
+		d.Ops = slices.Grow(d.Ops, need)
+	}
+	cItems := compiled.items
+	partSlab := compiled.partSlab
+	endSlab := compiled.endSlab
+	pathOpSlab := compiled.pathOpSlab
+	labelSlab := compiled.labelSlab
+	rItems := compiled.resolvedFor(sc, th, dark)
 	p := painter{
 		cx:        cx,
 		d:         d,
@@ -577,10 +684,8 @@ func paintTheme(cx *core.Scope, d *core.Drawing, sc *scene.Scene, compiled *comp
 		p.picture(it, rs)
 		p.label(it, ci, labelSlab, rs)
 	}
-	if compiled != nil {
-		if wrote := int32(len(d.Ops) - opsBefore); wrote > compiled.lastOps.Load() {
-			compiled.lastOps.Store(wrote)
-		}
+	if wrote := int32(len(d.Ops) - opsBefore); wrote > compiled.lastOps.Load() {
+		compiled.lastOps.Store(wrote)
 	}
 }
 

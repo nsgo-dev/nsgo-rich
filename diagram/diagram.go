@@ -137,7 +137,20 @@ type laidOut struct {
 	hasLinks     bool
 	hasTooltips  bool
 	hasFitImages bool
-	err          error
+	// naturalFits is set on width==0 layouts whose diagram type produces the
+	// exact same scene for any MaxWidth >= scene.Width.
+	naturalFits bool
+	err         error
+}
+
+// naturalFitsWidth reports whether limu lays out t identically at MaxWidth == W
+// and MaxWidth == 0 whenever the unbounded (MaxWidth == 0) scene has Width <= W.
+func naturalFitsWidth(t ldiagram.Type) bool {
+	switch t {
+	case ldiagram.Flowchart, ldiagram.State, ldiagram.ER, ldiagram.Class:
+		return true
+	}
+	return false
 }
 
 // parsedDiagram caches a parsed limu.Diagram so width, font-size and option
@@ -188,15 +201,27 @@ func parseSource(source string) (*limu.Diagram, error) {
 	return d, err
 }
 
+func lookupLayout(key layoutKey) (laidOut, bool) {
+	layouts.RLock()
+	l, ok := layouts.m[key]
+	if !ok && key.width > 0 {
+		natKey := key
+		natKey.width = 0
+		if nat, hasNat := layouts.m[natKey]; hasNat && nat.err == nil && nat.naturalFits && nat.scene != nil && nat.scene.Width <= key.width {
+			l, ok = nat, true
+		}
+	}
+	layouts.RUnlock()
+	return l, ok
+}
+
 // lay parses and lays out source at size within width, measuring labels with m and reserving room for the icons available; zero width leaves it unbounded.
 func (v View) lay(source string, size, width float64, m *measurer, icons map[string]*core.SVG, iconKey string) laidOut {
 	key := layoutKey{source: source, size: size, width: width, icons: iconKey, noLinks: v.NoLinks, noImages: v.NoImages}
-	layouts.RLock()
-	l, ok := layouts.m[key]
-	layouts.RUnlock()
-	if ok {
+	if l, ok := lookupLayout(key); ok {
 		return l
 	}
+	var l laidOut
 	d, err := parseSource(source)
 	if err == nil {
 		var hasIcon func(string) bool
@@ -213,6 +238,9 @@ func (v View) lay(source string, size, width float64, m *measurer, icons map[str
 	l.err = err
 	if err == nil && l.scene != nil {
 		l.compiled = &compiledScene{}
+		if width == 0 && naturalFitsWidth(d.Type()) {
+			l.naturalFits = true
+		}
 		for i := range l.scene.Items {
 			it := &l.scene.Items[i]
 			if it.Link != "" {
@@ -242,10 +270,7 @@ func (v View) lay(source string, size, width float64, m *measurer, icons map[str
 // allocations on warm cache hits.
 func (v View) layLazy(cx *core.Scope, source string, size, width float64, m *measurer, icons map[string]*core.SVG, iconKey string) (laidOut, *measurer) {
 	key := layoutKey{source: source, size: size, width: width, icons: iconKey, noLinks: v.NoLinks, noImages: v.NoImages}
-	layouts.RLock()
-	l, ok := layouts.m[key]
-	layouts.RUnlock()
-	if ok {
+	if l, ok := lookupLayout(key); ok {
 		return l, m
 	}
 	if m == nil {
@@ -281,8 +306,14 @@ func (v View) Render(cx *core.Scope) core.Node {
 	env := cx.Env()
 	viewport := textview.BlockWidth(cx)
 	var width *core.Signal[core.Points]
+	var waitViewport *core.Signal[bool]
 	if viewport == nil {
 		width = core.NewSignal(cx, core.Points(0))
+	} else if core.Untracked(cx, viewport) <= 0 {
+		// Inside a textview scroll box, viewport starts at 0 until the scroll
+		// container finishes its first layout pass. Deferring layout until
+		// viewport > 0 avoids throwing away an unbounded width=0 layout.
+		waitViewport = core.NewSignal(cx, true)
 	}
 	baseStyle := v.Style
 	styleFunc := v.StyleFunc
@@ -308,11 +339,31 @@ func (v View) Render(cx *core.Scope) core.Node {
 	}
 	equal := func(a, b laidOut) bool { return a.scene == b.scene && a.err == b.err }
 	var naturalMemo *core.Memo[laidOut]
+	if viewport == nil {
+		// Create naturalMemo in View's scope (never lazily inside another
+		// computation, where re-running that computation would dispose it).
+		naturalMemo = core.NewMemoFunc(cx, func() laidOut { return layoutAt(0) }, equal)
+	}
 	naturalGet := func() laidOut {
-		if naturalMemo == nil {
-			naturalMemo = core.NewMemoFunc(cx, func() laidOut { return layoutAt(0) }, equal)
+		if naturalMemo != nil {
+			return naturalMemo.Get()
 		}
-		return naturalMemo.Get()
+		return layoutAt(0)
+	}
+	// recordCanvasWidth tracks the container's clamped width when viewport == nil.
+	// When the canvas was not clamped below the natural scene's width (e.g. a
+	// growing streaming diagram inside a wide container), store 0 so the next
+	// larger update does not perform a throwaway reflow at the previous scene's
+	// smaller width.
+	recordCanvasWidth := func(w core.Points) {
+		if width == nil {
+			return
+		}
+		if nat := core.Untracked(cx, naturalGet); nat.scene != nil && float64(w) >= nat.scene.Width-0.5 {
+			width.Set(0)
+			return
+		}
+		width.Set(w)
 	}
 	laid := core.NewMemoFunc(cx, func() laidOut {
 		if viewport != nil {
@@ -331,11 +382,20 @@ func (v View) Render(cx *core.Scope) core.Node {
 				}
 				return layoutAt(max(0, w))
 			}
+			if waitViewport != nil && waitViewport.Get() {
+				return laidOut{}
+			}
+			return layoutAt(0)
 		}
-		if width == nil {
-			width = core.NewSignal(cx, core.Points(0))
+		w := max(0, width.Get())
+		// Without an enclosing viewport, View.StyleFunc and failed already need
+		// the natural (width == 0) layout; compute it first and reuse it when
+		// the diagram fits w instead of running limu.Layout twice.
+		nat := naturalGet()
+		if w <= 0 || nat.err != nil || (nat.naturalFits && nat.scene != nil && nat.scene.Width <= float64(w)) {
+			return nat
 		}
-		return layoutAt(max(0, width.Get()))
+		return layoutAt(w)
 	}, equal)
 	themeStatic := v.Theme
 	themeFunc := v.ThemeFunc
@@ -349,10 +409,11 @@ func (v View) Render(cx *core.Scope) core.Node {
 	testID := v.TestID
 
 	buildView := func(cx *core.Scope, initial laidOut) core.Node {
-		needTooltips := sourceFunc != nil || initial.hasTooltips
-		needLinks := !noLinks && (sourceFunc != nil || initial.hasLinks)
+		dynamicInitial := sourceFunc != nil || initial.scene == nil
+		needTooltips := dynamicInitial || initial.hasTooltips
+		needLinks := !noLinks && (dynamicInitial || initial.hasLinks)
 		needBounds := needTooltips || needLinks || selectable
-		needImages := !noImages && (sourceFunc != nil || initial.hasFitImages)
+		needImages := !noImages && (dynamicInitial || initial.hasFitImages)
 
 		var images func() map[string]core.Size
 		if needImages {
@@ -419,16 +480,19 @@ func (v View) Render(cx *core.Scope) core.Node {
 				paint(cx, d, sc, l.compiled, theme, env.Dark(), m, icons, imgs)
 			},
 		}
-		if canvasBounds != nil {
+		if canvasBounds != nil || waitViewport != nil {
 			canvas.OnLayout = func(b core.Bounds) {
-				if width != nil {
-					width.Set(b.Size.Width)
+				if waitViewport != nil && waitViewport.GetUntracked() && core.Untracked(cx, viewport) <= 0 {
+					waitViewport.Set(false)
 				}
-				canvasBounds.Set(b)
+				recordCanvasWidth(b.Size.Width)
+				if canvasBounds != nil {
+					canvasBounds.Set(b)
+				}
 			}
 		} else if width != nil {
 			canvas.OnLayout = func(b core.Bounds) {
-				width.Set(b.Size.Width)
+				recordCanvasWidth(b.Size.Width)
 			}
 		}
 		var children []core.Node
@@ -442,7 +506,7 @@ func (v View) Render(cx *core.Scope) core.Node {
 				// Without links a press belongs to the view around the diagram, such as a button that opens it large.
 				canvas.Style.PointerEvents = core.PointerEventsNone
 			} else {
-				if sourceFunc != nil {
+				if dynamicInitial {
 					canvas.StyleFunc = func() core.Style {
 						if !laid.Get().hasLinks {
 							return core.Style{PointerEvents: core.PointerEventsNone}
@@ -469,6 +533,11 @@ func (v View) Render(cx *core.Scope) core.Node {
 				// Keep the unbounded preferred width so widening a container can restore the original direction after a narrow layout.
 				sc := laid.Get().scene
 				if sc == nil {
+					if waitViewport != nil && waitViewport.Get() {
+						// Non-zero probe size guarantees OnLayout fires if the
+						// enclosing viewport stays zero-width after pass 1.
+						return core.Style{Width: core.Pt(1), Height: core.Pt(1)}.Merge(s)
+					}
 					return s
 				}
 				most := core.Pct(100)
@@ -529,6 +598,46 @@ func (v View) Render(cx *core.Scope) core.Node {
 
 	// Fast path: static source resolves parse/layout validity once without a reactive Show/failed Memo boundary.
 	if sourceFunc == nil {
+		if waitViewport != nil {
+			if _, err := parseSource(staticSource); err != nil {
+				t := core.Text{Content: staticSource, Class: errClass, Style: errStyle, TestID: testID}
+				if selectable {
+					t.Selectable = core.SelectableOn
+				}
+				return t
+			}
+			// Wait for the enclosing textview scroll viewport to report its
+			// width on pass 1 before running limu.Layout, then mount the lean
+			// static view with exact hasLinks/hasTooltips/hasFitImages flags.
+			ready := core.NewMemo(cx, func() bool {
+				l := laid.Get()
+				return l.scene != nil || l.err != nil
+			})
+			return core.Show{
+				When: ready.Get,
+				Then: func(cx *core.Scope) core.Node {
+					initial := core.Untracked(cx, laid.Get)
+					if initial.err != nil {
+						t := core.Text{Content: staticSource, Class: errClass, Style: errStyle, TestID: testID}
+						if selectable {
+							t.Selectable = core.SelectableOn
+						}
+						return t
+					}
+					return buildView(cx, initial)
+				},
+				Else: func(cx *core.Scope) core.Node {
+					return core.View{
+						Style: core.Style{Width: core.Pt(1), Height: core.Pt(1)},
+						OnLayout: func(core.Bounds) {
+							if waitViewport.GetUntracked() && core.Untracked(cx, viewport) <= 0 {
+								waitViewport.Set(false)
+							}
+						},
+					}
+				},
+			}
+		}
 		var initial laidOut
 		cx.Untrack(func() { initial = laid.Get() })
 		if initial.err != nil {
@@ -541,7 +650,7 @@ func (v View) Render(cx *core.Scope) core.Node {
 		return buildView(cx, initial)
 	}
 
-	hasViewport := func() bool { return viewport != nil && viewport() > 0 }
+	hasViewport := func() bool { return viewport != nil && (viewport() > 0 || (waitViewport != nil && waitViewport.Get())) }
 	failed := core.NewMemo(cx, func() bool {
 		if laid.Get().err != nil {
 			return true

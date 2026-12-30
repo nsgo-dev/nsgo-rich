@@ -235,13 +235,13 @@ func (r *Renderer) parsed(key layoutKey, draw bool) *layout {
 	if ok && el != r.order.Front() {
 		r.order.MoveToFront(el)
 	}
-	r.mu.Unlock()
 	var l *layout
 	if ok {
 		l = el.Value.(*layout)
-		if l.drawn || !draw {
-			return l
-		}
+	}
+	r.mu.Unlock()
+	if ok && (l.drawn || !draw) {
+		return l
 	}
 	// Made outside the lock: another goroutine may make the same, and the last stays.
 	var prevCopy *cachedCopy
@@ -389,34 +389,41 @@ func (l *layout) drawBox(box *untie.Box, texts map[identity.NodeID]systemRun) {
 			oy := (item.At.Y - by) * invRef
 			s := item.Em * invRef
 			segs := paths[item.PathIndex].Segments
-			for j := range segs {
-				seg := &segs[j]
-				switch seg.Op {
-				case untie.SegMoveTo:
-					opsSlab[opIdx] = core.DrawOp{Kind: core.DrawMoveTo, X: ox + seg.Points[0].X*s, Y: oy + seg.Points[0].Y*s}
-					opIdx++
-				case untie.SegLineTo:
-					opsSlab[opIdx] = core.DrawOp{Kind: core.DrawLineTo, X: ox + seg.Points[0].X*s, Y: oy + seg.Points[0].Y*s}
-					opIdx++
-				case untie.SegQuadTo:
-					opsSlab[opIdx] = core.DrawOp{
-						Kind: core.DrawQuadTo,
-						X1:   ox + seg.Points[0].X*s, Y1: oy + seg.Points[0].Y*s,
-						X: ox + seg.Points[1].X*s, Y: oy + seg.Points[1].Y*s,
+			if len(segs) > 0 {
+				// opsSlab is zero-initialized by make; write only the active
+				// fields per segment instead of overwriting 72 bytes per op.
+				dst := opsSlab[opIdx : opIdx+len(segs)]
+				for j := range segs {
+					seg := &segs[j]
+					op := &dst[j]
+					switch seg.Op {
+					case untie.SegMoveTo:
+						op.Kind = core.DrawMoveTo
+						op.X = ox + seg.Points[0].X*s
+						op.Y = oy + seg.Points[0].Y*s
+					case untie.SegLineTo:
+						op.Kind = core.DrawLineTo
+						op.X = ox + seg.Points[0].X*s
+						op.Y = oy + seg.Points[0].Y*s
+					case untie.SegQuadTo:
+						op.Kind = core.DrawQuadTo
+						op.X1 = ox + seg.Points[0].X*s
+						op.Y1 = oy + seg.Points[0].Y*s
+						op.X = ox + seg.Points[1].X*s
+						op.Y = oy + seg.Points[1].Y*s
+					case untie.SegCubeTo:
+						op.Kind = core.DrawCubicTo
+						op.X1 = ox + seg.Points[0].X*s
+						op.Y1 = oy + seg.Points[0].Y*s
+						op.X2 = ox + seg.Points[1].X*s
+						op.Y2 = oy + seg.Points[1].Y*s
+						op.X = ox + seg.Points[2].X*s
+						op.Y = oy + seg.Points[2].Y*s
+					case untie.SegClose:
+						op.Kind = core.DrawClosePath
 					}
-					opIdx++
-				case untie.SegCubeTo:
-					opsSlab[opIdx] = core.DrawOp{
-						Kind: core.DrawCubicTo,
-						X1:   ox + seg.Points[0].X*s, Y1: oy + seg.Points[0].Y*s,
-						X2: ox + seg.Points[1].X*s, Y2: oy + seg.Points[1].Y*s,
-						X: ox + seg.Points[2].X*s, Y: oy + seg.Points[2].Y*s,
-					}
-					opIdx++
-				case untie.SegClose:
-					opsSlab[opIdx] = core.DrawOp{Kind: core.DrawClosePath}
-					opIdx++
 				}
+				opIdx += len(segs)
 			}
 		case display.ItemRule:
 			finishRun()
